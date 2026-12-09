@@ -3,88 +3,159 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Bolo · live speech console</title>
-  <meta name="description" content="Speak Hindi, English or both: live speech to text, and a voice assistant that talks back. Open-source models, latency shown per turn.">
+  <title>Bolo · talk in Hindi, English or both</title>
+  <meta name="description" content="Speak Hindi, English or both. Bolo writes down what you say, or talks back. Every model is open source.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600&family=Noto+Sans+Devanagari:wght@400;500;600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="static/style.css">
 </head>
 <body>
-<header>
-  <div class="title">
-    <h1>Bolo · live speech console</h1>
-    <p>Speak Hindi, English or both. Transcribe your speech live, or talk with an assistant that answers out loud and stops when you cut in. Every model is open source.</p>
-  </div>
-  <label>Mode<select id="mode">
-    <option value="conversation">Conversation: hears you and talks back</option>
-    <option value="transcribe">Transcribe: speech to text only</option>
-  </select></label>
-  <label>Speech to text<select id="stt"><option>Whisper large-v3-turbo · our GPU (Modal L4)</option></select></label>
-  <label id="llm-field">LLM<select id="llm"></select></label>
-  <label id="tts-field">Text to speech<select id="tts"><option>Piper · Hindi + English voices · this server</option></select></label>
-  <label>Language<select id="language"><option>Auto-detect: Hindi, English, Hinglish</option></select></label>
-  <label>Turn detection<select id="turn"><option>Server VAD: a 0.5 s pause ends your turn</option></select></label>
-  <button id="go">Start conversation</button>
-  <div class="status">
-    <a class="chip" href="docs" target="_blank" rel="noopener" title="REST + WebSocket API (OpenAPI)">API docs</a>
-    <a class="chip" href="https://github.com/Srinath-exe/realtime-speech-to-text" target="_blank" rel="noopener">GitHub</a>
-    <span class="chip" id="credits" title="Free daily allowance per visitor, resets at midnight UTC">free today: <b>–</b></span>
-    <span class="chip">you: <b id="userState">–</b></span>
-    <span class="chip">bot: <b id="botState">–</b></span>
-  </div>
-</header>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <symbol id="i-mic" viewBox="0 0 24 24"><path d="M12 15a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-2.08A7 7 0 0 0 19 12h-2Z"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M11 5 6 9H3v6h3l5 4V5Zm4.5 3.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M5 15V6a2 2 0 0 1 2-2h8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+    <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16v4Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="m16 16 4 4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+    <symbol id="i-flip" viewBox="0 0 24 24"><path d="M4 12a8 8 0 0 1 13.7-5.6L20 8.7M20 4v4.7h-4.7M20 12a8 8 0 0 1-13.7 5.6L4 15.3M4 20v-4.7h4.7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  </svg>
 
-<main>
-  <section class="timeline">
-    <h2><span>Live timeline <b id="clock" class="clock" hidden>0:00</b></span><span><label class="inline"><input type="checkbox" id="showMetrics" checked> metrics</label></span></h2>
-    <div id="feed"><div class="empty">Pick a mode and press Start. Allow the microphone, then speak Hindi, English or both.
-In conversation mode Bolo answers out loud; just start talking to interrupt it. Headphones keep it from hearing itself.</div></div>
-  </section>
-
-  <div class="side">
-    <section>
-      <h2><span>Latency per turn</span><span class="chip" id="avg">avg –</span></h2>
-      <div class="scroll">
-        <table>
-          <thead><tr><th>#</th><th title="The pause that tells the server you have finished">end of turn</th><th title="Whisper request (GPU time in the tooltip)">STT</th><th>LLM 1st token</th><th>TTS 1st audio</th><th>total</th></tr></thead>
-          <tbody id="lat"></tbody>
-        </table>
-      </div>
-      <p class="hint">Total = you stop talking → first audio of the reply (or the text, in transcribe mode), measured on the server.
-        The GPU sleeps when nobody is speaking, so the first turn after a break includes waking it (about 10 s).</p>
-    </section>
-
-    <section>
-      <h2><span>Transcripts <small id="count"></small></span><input id="search" type="search" placeholder="Search" aria-label="Search transcripts"></h2>
-      <div id="records" class="scroll records"><div class="empty">Loading…</div></div>
-    </section>
-
-    <section>
-      <h2><span>Pipeline</span><span class="chip" id="engines">–</span></h2>
-      <ol class="pipeline">
-        <li><b>Browser</b> microphone → AudioWorklet → 16 kHz 16-bit PCM in 100 ms frames → WebSocket</li>
-        <li><b>Server</b> (FastAPI) voice-activity detection cuts turns at a 0.5 s pause; partial text every second</li>
-        <li><b>Whisper large-v3-turbo</b> (faster-whisper, fp16) on our own L4 GPU at Modal, scales to zero</li>
-        <li class="conv"><b>LLM</b> open weights on Cerebras, streamed token by token</li>
-        <li class="conv"><b>Piper</b> TTS on this server, sentence by sentence → PCM back over the WebSocket</li>
-        <li><b>PostgreSQL</b> stores every transcript and conversation; REST CRUD at <a href="docs" target="_blank" rel="noopener">/api</a></li>
-      </ol>
-    </section>
-  </div>
-</main>
-
-<dialog id="editor">
-  <form method="dialog">
-    <h3>Edit transcript</h3>
-    <label>Title <input id="edit-title" maxlength="200" required></label>
-    <label>Text <textarea id="edit-text" rows="8" required></textarea></label>
-    <div class="dialog-actions">
-      <button value="cancel" formnovalidate class="ghost">Cancel</button>
-      <button value="save">Save changes</button>
+  <nav class="nav">
+    <a class="brand" href="./"><span class="dot"></span>Bolo</a>
+    <div class="nav-links">
+      <a href="#history">Transcripts</a>
+      <a href="docs" target="_blank" rel="noopener">API</a>
+      <a href="https://github.com/Srinath-exe/realtime-speech-to-text" target="_blank" rel="noopener">GitHub</a>
     </div>
-  </form>
-</dialog>
+  </nav>
 
-<div id="toast" class="toast" role="status" hidden><span></span><button type="button">Undo</button></div>
+  <main>
+    <section class="hero">
+      <p class="eyebrow">Live speech · हिंदी + English</p>
+      <h1>Speak in Hindi, English,<br><em>or both.</em></h1>
+      <p class="lede">Talk with Bolo and it answers out loud. Interrupt it any time. Or just let it write down what you say.</p>
 
-<script src="static/app.js"></script>
+      <div class="modes" role="tablist" aria-label="Mode">
+        <button role="tab" data-mode="conversation" aria-selected="true">Talk</button>
+        <button role="tab" data-mode="transcribe" aria-selected="false">Transcribe</button>
+      </div>
+
+      <div class="flip" id="flip">
+        <div class="flip-inner">
+          <!-- front: the conversation or the transcript -->
+          <div class="face front">
+            <button class="flip-btn" type="button" data-flip><svg><use href="#i-flip"/></svg>How it works</button>
+            <div id="chat" class="chat" aria-live="polite">
+              <p class="placeholder" id="placeholder"></p>
+            </div>
+          </div>
+          <!-- back: the pipeline, lit up as each part works -->
+          <div class="face back">
+            <button class="flip-btn" type="button" data-flip><svg><use href="#i-flip"/></svg>Back to chat</button>
+            <svg class="diagram" viewBox="24 30 722 300" role="img" aria-label="How Bolo works: your voice goes from the browser to the server, which uses Whisper to hear, an LLM to answer and Piper to speak, and saves to PostgreSQL">
+              <defs>
+                <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 1 9 5 0 9z" fill="currentColor"/></marker>
+              </defs>
+              <g class="edges">
+                <path id="e-you" d="M106 170 H170"/>
+                <path id="e-ws" d="M290 170 H350"/>
+                <path id="e-whisper" d="M480 150 C520 150 520 72 548 72"/>
+                <path id="e-llm" d="M480 170 H548"/>
+                <path id="e-piper" d="M480 190 C520 190 520 268 548 268"/>
+                <path id="e-db" d="M415 204 V262"/>
+              </g>
+              <text class="edge-label" x="320" y="158" text-anchor="middle">WebSocket</text>
+
+              <g class="node you" id="n-you" transform="translate(70 170)">
+                <circle r="36"/>
+                <use href="#i-mic" x="-13" y="-22" width="26" height="26"/>
+                <text y="20" text-anchor="middle" class="sub">you</text>
+              </g>
+              <g class="node" id="n-browser" transform="translate(230 170)">
+                <rect x="-60" y="-34" width="120" height="68" rx="14"/>
+                <text y="-6" text-anchor="middle" class="name">Browser</text>
+                <text y="14" text-anchor="middle" class="sub">16 kHz mic · speaker</text>
+              </g>
+              <g class="node" id="n-server" transform="translate(415 170)">
+                <rect x="-65" y="-34" width="130" height="68" rx="14"/>
+                <text y="-6" text-anchor="middle" class="name">Server</text>
+                <text y="14" text-anchor="middle" class="sub">FastAPI · hears pauses</text>
+              </g>
+              <g class="node" id="n-whisper" transform="translate(640 72)">
+                <rect x="-92" y="-34" width="184" height="68" rx="14"/>
+                <text y="-4" text-anchor="middle" class="name">Whisper</text>
+                <text y="15" text-anchor="middle" class="sub">large-v3-turbo · our GPU</text>
+              </g>
+              <g class="node conv" id="n-llm" transform="translate(640 170)">
+                <rect x="-92" y="-34" width="184" height="68" rx="14"/>
+                <text y="-4" text-anchor="middle" class="name">gpt-oss-120b</text>
+                <text y="15" text-anchor="middle" class="sub">open weights · Cerebras</text>
+              </g>
+              <g class="node conv" id="n-piper" transform="translate(640 268)">
+                <rect x="-92" y="-34" width="184" height="68" rx="14"/>
+                <text y="-4" text-anchor="middle" class="name">Piper</text>
+                <text y="15" text-anchor="middle" class="sub">open-source voice · CPU</text>
+              </g>
+              <g class="node" id="n-db" transform="translate(415 290)">
+                <rect x="-65" y="-26" width="130" height="52" rx="14"/>
+                <text y="-2" text-anchor="middle" class="name">PostgreSQL</text>
+                <text y="15" text-anchor="middle" class="sub">saves every session</text>
+              </g>
+            </svg>
+          </div>
+        </div>
+      </div>
+
+      <div class="stage">
+        <button id="mic" class="mic" aria-pressed="false" aria-label="Start">
+          <span class="ring"></span>
+          <svg class="ico-mic"><use href="#i-mic"/></svg>
+          <svg class="ico-stop"><use href="#i-stop"/></svg>
+        </button>
+        <p class="hint"><span id="status">Tap to start talking</span><span id="timer" class="timer" hidden>0:00</span></p>
+        <div id="credits" class="credits" hidden title="Free daily allowance, resets at midnight UTC">
+          <span class="meter"><i></i></span><span class="credits-text"></span>
+        </div>
+      </div>
+    </section>
+
+    <section id="history" class="history">
+      <div class="history-head">
+        <div>
+          <h2>Transcripts</h2>
+          <p id="count" class="count"></p>
+        </div>
+        <label class="search">
+          <svg><use href="#i-search"/></svg>
+          <input id="search" type="search" placeholder="Search" aria-label="Search transcripts">
+        </label>
+      </div>
+      <ul id="list" class="list"></ul>
+      <p id="empty" class="empty" hidden></p>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <span>Bolo · every model open source</span>
+    <span>Whisper · gpt-oss · Piper · PostgreSQL</span>
+  </footer>
+
+  <dialog id="editor">
+    <form method="dialog">
+      <h3>Edit transcript</h3>
+      <label>Title <input id="edit-title" maxlength="200" required></label>
+      <label>Text <textarea id="edit-text" rows="8" required></textarea></label>
+      <div class="dialog-actions">
+        <button value="cancel" formnovalidate class="btn ghost">Cancel</button>
+        <button value="save" class="btn solid">Save changes</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" hidden><span></span><button type="button">Undo</button></div>
+
+  <script src="static/app.js"></script>
 </body>
 </html>

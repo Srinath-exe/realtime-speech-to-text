@@ -6,7 +6,7 @@ Speak in Hindi, English or a mix of both (Hinglish). Bolo has two modes:
 - **Conversation (full duplex):** Bolo hears you, answers out loud in the language you spoke, and stops talking the
   moment you cut in.
 
-Every session is saved to PostgreSQL. The page is a live console: each event lands in a timeline, each turn's
+Every session is saved to PostgreSQL. Under each reply you see how long it took, and "How it works" flips the chat
 latency is broken down by stage, and the saved transcripts can be searched, edited, deleted and read aloud.
 Every model is open source.
 
