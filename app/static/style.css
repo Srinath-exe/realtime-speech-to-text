@@ -233,7 +233,7 @@ dialog textarea { resize: vertical; line-height: 1.55; }
   .lede { font-size: 14.5px; margin-top: 10px; }
   .modes { margin-top: 16px; }
   .flip { margin-top: 14px; }
-  .flip-inner { height: min(58vh, 460px); min-height: 320px; }
+  .flip-inner { height: min(54vh, 440px); min-height: 300px; }
   .flip-btn { top: 10px; right: 10px; }
   .chat { inset: 46px 0 0 0; padding: 4px 12px 14px; }
   .stage { margin-top: 18px; flex-direction: row; justify-content: center; gap: 14px; }
@@ -271,3 +271,8 @@ dialog textarea { resize: vertical; line-height: 1.55; }
 @media (min-width: 960px) and (min-height: 600px) {
   main { grid-template-columns: 1fr; max-width: 900px; }
 }
+
+/* the mic is the main action: centred, with its status underneath */
+.stage { flex-direction: column !important; justify-content: center; align-items: center; gap: 10px !important; }
+.stage-text { align-items: center !important; gap: 4px; }
+@media (min-width: 960px) and (min-height: 600px) { .stage { margin-top: 12px; } .stage .mic { width: 68px; height: 68px; } }
