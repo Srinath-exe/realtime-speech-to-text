@@ -92,6 +92,7 @@ h1 em { font-style: italic; color: var(--muted); }
 
 /* mic */
 .stage { margin-top: 30px; display: flex; flex-direction: column; align-items: center; gap: 14px; }
+.stage-text { display: flex; flex-direction: column; align-items: center; gap: 8px; }
 .mic {
   position: relative; width: 84px; height: 84px; border-radius: 50%; border: 0; background: var(--ink); color: #fff;
   display: grid; place-items: center; box-shadow: 0 10px 30px rgba(22,24,29,.18); transition: transform .2s ease, background .25s ease;
@@ -189,4 +190,59 @@ dialog textarea { resize: vertical; line-height: 1.55; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
+}
+
+/* ---------- desktop: one screen, no page scroll ---------- */
+@media (min-width: 960px) and (min-height: 600px) {
+  html, body { height: 100%; overflow: hidden; }
+  body { display: flex; flex-direction: column; }
+  .nav { width: 100%; max-width: 1280px; padding: 16px 32px; flex: none; }
+  main { flex: 1; min-height: 0; width: 100%; max-width: 1280px; padding: 0 32px 24px;
+         display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(320px, 1fr); gap: 32px; }
+  .hero { padding: 4px 0 0; min-height: 0; display: flex; flex-direction: column; align-items: center; }
+  .eyebrow { margin-bottom: 10px; font-size: 12px; }
+  h1 { font-size: clamp(36px, 3.6vw, 50px); white-space: nowrap; }
+  .lede { margin-top: 10px; font-size: 15px; max-width: none; }
+  .modes { margin-top: 16px; }
+  .flip { flex: 1; min-height: 220px; width: 100%; max-width: none; margin-top: 16px; }
+  .flip-inner { height: 100%; }
+  .stage { margin-top: 14px; flex-direction: row; gap: 18px; }
+  .stage .mic { width: 64px; height: 64px; flex: none; }
+  .stage .mic svg { width: 26px; height: 26px; }
+  .stage-text { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+  .history { padding: 4px 0 0; min-height: 0; display: flex; flex-direction: column; }
+  .history-head { flex-direction: column; align-items: stretch; gap: 12px; margin-bottom: 14px; }
+  .history-head > div { display: flex; align-items: baseline; justify-content: space-between; }
+  .history h2 { font-size: 32px; }
+  .search { width: 100%; padding: 8px 14px; }
+  .list { flex: 1; min-height: 0; overflow-y: auto; grid-template-columns: 1fr; gap: 10px; padding: 2px 6px 8px 2px; align-content: start; }
+  .card { padding: 16px 18px 10px; gap: 8px; }
+  .card:hover { transform: none; }
+  .card .text { -webkit-line-clamp: 3; font-size: 14px; }
+  .empty { padding: 24px 0; }
+}
+
+/* ---------- phone ---------- */
+@media (max-width: 640px) {
+  .nav { padding: 14px 18px; }
+  .nav-links { gap: 16px; font-size: 13px; }
+  main { padding: 0 14px; }
+  .hero { padding: 10px 0 8px; }
+  .eyebrow { margin-bottom: 10px; font-size: 11.5px; }
+  h1 { font-size: 34px; }
+  .lede { font-size: 14.5px; margin-top: 10px; }
+  .modes { margin-top: 16px; }
+  .flip { margin-top: 14px; }
+  .flip-inner { height: min(58vh, 460px); min-height: 320px; }
+  .flip-btn { top: 10px; right: 10px; }
+  .chat { inset: 46px 0 0 0; padding: 4px 12px 14px; }
+  .stage { margin-top: 18px; flex-direction: row; justify-content: center; gap: 14px; }
+  .stage .mic { width: 60px; height: 60px; flex: none; }
+  .stage .mic svg { width: 24px; height: 24px; }
+  .stage-text { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+  .hint { font-size: 13px; }
+  .history { padding: 36px 0 32px; }
+  .history h2 { font-size: 30px; }
+  .list { grid-template-columns: 1fr; gap: 10px; }
+  .card { padding: 16px 16px 10px; }
 }

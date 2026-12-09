@@ -34,8 +34,8 @@
   <main>
     <section class="hero">
       <p class="eyebrow">Live speech · हिंदी + English</p>
-      <h1>Speak in Hindi, English,<br><em>or both.</em></h1>
-      <p class="lede">Talk with Bolo and it answers out loud. Interrupt it any time. Or just let it write down what you say.</p>
+      <h1>Speak in Hindi, English, <em>or both.</em></h1>
+      <p class="lede">Talk and Bolo answers out loud; interrupt it any time. Or let it write down what you say.</p>
 
       <div class="modes" role="tablist" aria-label="Mode">
         <button role="tab" data-mode="conversation" aria-selected="true">Talk</button>
@@ -114,9 +114,11 @@
           <svg class="ico-mic"><use href="#i-mic"/></svg>
           <svg class="ico-stop"><use href="#i-stop"/></svg>
         </button>
-        <p class="hint"><span id="status">Tap to start talking</span><span id="timer" class="timer" hidden>0:00</span></p>
-        <div id="credits" class="credits" hidden title="Free daily allowance, resets at midnight UTC">
-          <span class="meter"><i></i></span><span class="credits-text"></span>
+        <div class="stage-text">
+          <p class="hint"><span id="status">Tap to start talking</span><span id="timer" class="timer" hidden>0:00</span></p>
+          <div id="credits" class="credits" hidden title="Free daily allowance, resets at midnight UTC">
+            <span class="meter"><i></i></span><span class="credits-text"></span>
+          </div>
         </div>
       </div>
     </section>
@@ -137,10 +139,6 @@
     </section>
   </main>
 
-  <footer class="footer">
-    <span>Bolo · every model open source</span>
-    <span>Whisper · gpt-oss · Piper · PostgreSQL</span>
-  </footer>
 
   <dialog id="editor">
     <form method="dialog">
