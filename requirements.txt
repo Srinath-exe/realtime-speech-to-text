@@ -4,3 +4,4 @@ asyncpg==0.30.0
 pydantic==2.14.4
 google-genai==3.3.0
 piper-tts==1.9.0
+httpx==0.28.1

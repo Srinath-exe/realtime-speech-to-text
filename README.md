@@ -10,10 +10,12 @@ and **Listen** reads one aloud with an open-source voice running on the server.
 
 ## Features
 
-- **Real-time transcription on the server:** the browser streams microphone audio over a WebSocket to our FastAPI
-  service. The service streams it into a **Gemini Live** session (the free API the brief suggests) and sends the
-  words back as they are recognised. Gemini detects the language itself, so Hindi, English and mixed sentences
-  work without choosing a language first.
+- **Real-time transcription with an open-source model we deploy ourselves:** the browser streams microphone audio
+  over a WebSocket to our FastAPI service. The service detects when you speak and sends each phrase to **Whisper
+  large-v3-turbo**, which we host on a GPU that sleeps when nobody is talking (`modal/whisper_service.py`). Grey live
+  text appears about a second behind your voice and turns black when you pause. Hindi is written in Devanagari and
+  English in Latin script, with no language to pick. **Gemini Live** (the free API the brief mentions) is built in
+  as a second engine.
 - **Open-source text to speech, self-hosted:** [Piper](https://github.com/rhasspy/piper) voices run on the server's
   CPU (about 0.15 s per second of audio). Mixed transcripts are split by script: Devanagari is read by a Hindi
   voice and Latin script by an English voice, and the pieces are joined into one WAV.
@@ -27,8 +29,9 @@ and **Listen** reads one aloud with an open-source voice running on the server.
 ```
 Browser                                        Server (FastAPI)                              External
 ┌──────────────────────────────┐  WebSocket   ┌─────────────────────────────────┐  stream   ┌──────────────┐
-│ mic → AudioWorklet           │ ───PCM────▶  │ /ws/transcribe                  │ ────────▶ │ Gemini Live  │
-│ 16 kHz 16-bit, 100 ms frames │ ◀──words───  │   credits · 1 session/visitor   │ ◀──────── │ (transcribe) │
+│ mic → AudioWorklet           │ ───PCM────▶  │ /ws/transcribe                  │ utterance │ Whisper      │
+│ 16 kHz 16-bit, 100 ms frames │ ◀──words───  │   voice activity → utterances   │ ────────▶ │ large-v3-    │
+│                              │              │   credits · 1 session/visitor   │ ◀──text── │ turbo, L4 GPU│
 │                              │              │                                 │           └──────────────┘
 │ live text, history, editor   │  REST/JSON   │ /api/transcripts  CRUD          │ ──▶ PostgreSQL
 │                              │ ──────────▶  │ /api/usage        credits       │     transcripts, usage
@@ -39,31 +42,42 @@ Browser                                        Server (FastAPI)                 
 | File | What it does |
 | --- | --- |
 | `app/main.py` | FastAPI app: schema, CRUD, the transcription WebSocket, credits, read-aloud |
-| `app/stt.py` | Speech engines behind one interface (`send`, `end`, `events`): `GeminiLive`, and `Echo` for tests |
+| `app/stt.py` | Speech engines behind one interface (`send`, `end`, `events`): `WhisperStream` (voice activity detection, live partials), `GeminiLive`, and `Echo` for tests |
+| `modal/whisper_service.py` | The GPU service: Whisper large-v3-turbo (faster-whisper, float16) on one L4 that scales to zero, token-protected |
 | `app/tts.py` | Piper text to speech with per-script voices |
 | `app/static/capture-worklet.js` | Microphone → 16 kHz PCM frames (resampled if the browser runs at another rate) |
 | `app/static/app.js` | Streaming client, live text, history dashboard |
 
 ### Choosing the speech engine
 
-The brief asks for a self-deployed service and suggests the Gemini Live free API. Before choosing, I tried a fully
-self-hosted open model on the deployment server: Whisper large-v3-turbo (int8, faster-whisper). It transcribes
-Hinglish well, but on a shared CPU without a GPU it takes 6–14 s per 3–4 s phrase. That is far from real time, and
-smaller Whisper models garble mixed Hindi and English. So the service runs on our server and owns the audio stream,
-sessions and credits, while recognition is done by Gemini Live.
+The brief asks for a self-deployed open-source service. Whisper large-v3-turbo handles Hindi, English and code-mixed
+speech well. On the app server's CPU, though, it needs 6–14 s for a 3–4 s phrase, which is far from real time. So it
+runs as its own small GPU service:
 
-The engine is one small class. With a GPU, a self-hosted model (Whisper or AI4Bharat's IndicConformer) would slot in
-behind the same `send` / `end` / `events` interface without touching the API, the database or the page.
+- **Speed:** about 0.3 s of GPU time per phrase, and about 0.85 s per request end to end.
+- **Cost:** one L4, which scales to zero after 5 idle minutes and is capped at one container. GPU time is paid only
+  while someone is talking.
+- **Cold start:** about 8 s. The page says "Waking the open-source speech model…", and the audio spoken meanwhile is
+  kept and transcribed once the GPU is up.
+
+Whisper decides one language per window. It translated a Hindi sentence into English when an English prompt pushed it
+that way, so each utterance is transcribed on its own, without a prompt. Utterances end after a 0.5 s pause, so a
+change of language usually starts a new one.
+
+Gemini Live is the second engine behind the same `send` / `end` / `events` interface. It is used when no Whisper
+service is configured.
 
 ## Run locally
 
 ```bash
-cp .env.example .env    # then put a free key from https://aistudio.google.com/apikey in GEMINI_API_KEY
+modal secret create bolo-whisper WHISPER_TOKEN=<random>   # once
+modal deploy modal/whisper_service.py                     # prints the transcribe URL
+cp .env.example .env    # WHISPER_URL + WHISPER_TOKEN (or GEMINI_API_KEY from https://aistudio.google.com/apikey)
 docker compose up --build
 # open http://localhost:8000
 ```
 
-`localhost` counts as a secure origin, so the microphone works without HTTPS locally. Without a key, set
+`localhost` counts as a secure origin, so the microphone works without HTTPS locally. Without either engine, set
 `STT_ENGINE=echo` to try the whole flow with a stand-in engine that writes one word per second of audio.
 
 Without Docker (needs Postgres):
@@ -93,7 +107,7 @@ Interactive docs: `/docs`.
 
 ## Credits and rate limits
 
-The demo is public and the speech API has quotas, so the server meters use:
+The demo is public and every minute of speech costs GPU time, so the server meters use:
 
 | Limit | Default | Setting |
 | --- | --- | --- |
@@ -122,10 +136,11 @@ The demo is public and the speech API has quotas, so the server meters use:
 DATABASE_URL=postgresql://stt:stt@localhost:5432/stt_test .venv/bin/pytest -q
 ```
 
-These run with the `Echo` engine. They cover:
+These run with the `Echo` engine, and with a fake GPU service for Whisper's voice-activity logic. They cover:
 
 - the CRUD round trip, search, ordering, titles and validation;
 - live streaming over the WebSocket and server-measured charging;
 - the recording cut-off at the daily budget, and the refusal once it's spent;
 - one recording per visitor, the save count, separate visitors and the per-minute limit;
-- the read-aloud WAV (when the Piper voices are present).
+- the read-aloud WAV (when the Piper voices are present);
+- how the Whisper engine cuts phrases and sends live partials.

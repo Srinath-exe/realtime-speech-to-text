@@ -58,7 +58,7 @@ let session = null, recording = false, text = '', language = null, startedAt = 0
 
 function render() {
   els.final.textContent = text;
-  els.live.classList.toggle('has-words', Boolean(text.trim()));
+  els.live.classList.toggle('has-words', Boolean(text.trim() || els.interim.textContent.trim()));
 }
 
 function wsUrl() {
@@ -81,7 +81,7 @@ async function openAudio(stream) {
 async function start() {
   if (!config?.stt || recording) return;
   if (usage && (usage.remaining_seconds <= 0 || usage.saves >= usage.limit_saves)) return drawCredits();
-  warn(''); text = ''; language = null; render();
+  warn(''); text = ''; language = null; els.interim.textContent = ''; render();
   let stream;
   try {
     stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
@@ -102,8 +102,12 @@ async function start() {
       setStatus('Listening · tap to stop and save');
       els.timer.hidden = false;
       tick = setInterval(() => { const ms = Date.now() - startedAt; els.timer.textContent = fmtDur(ms); drawCredits(ms / 1000); }, 250);
+    } else if (m.type === 'partial') {
+      els.interim.textContent = m.text ? (text.trim() ? ' ' : '') + m.text : ''; render();
     } else if (m.type === 'transcript') {
       text += m.text; if (m.language) language = m.language; render();
+    } else if (m.type === 'status') {
+      setStatus(m.message || 'Listening · tap to stop and save');
     } else if (m.type === 'limit') {
       warn('Recording stopped: that was the last of today\'s free minutes.'); stop();
     } else if (m.type === 'error') {
@@ -138,9 +142,12 @@ async function stop() {
     // Tell the server we're done and wait for the last words (it answers "done").
     setStatus('Finishing…');
     s.ws.send('stop');
-    await new Promise((resolve) => { s.done = resolve; setTimeout(resolve, 7000); });
+    await new Promise((resolve) => { s.done = resolve; setTimeout(resolve, 35000); });
   }
   s.ws.close();
+  const leftover = els.interim.textContent.trim();
+  if (leftover) text += ' ' + leftover;
+  els.interim.textContent = '';
   text = text.trim(); render();
   if (!text) { setStatus('Nothing was heard · tap to try again'); return loadUsage(); }
   setStatus('Saving…');

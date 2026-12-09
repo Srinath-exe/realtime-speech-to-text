@@ -72,7 +72,7 @@ DAILY_SAVES = int(os.getenv("DAILY_SAVES", 30))              # transcripts a vis
 WRITES_PER_MINUTE = int(os.getenv("WRITES_PER_MINUTE", 20))  # create / edit / delete / read-aloud requests per minute
 MAX_RECORDING_SECONDS = int(os.getenv("MAX_RECORDING_SECONDS", 300))  # one recording
 MAX_SESSIONS = int(os.getenv("MAX_SESSIONS", 5))             # live recordings at once, all visitors together
-TAIL_SECONDS = 4.0          # after stop, how long we wait for the engine's last words
+TAIL_SECONDS = 30.0         # after stop, the longest we wait for the engine's last words (a GPU may still be waking)
 SALT = os.getenv("RATE_SALT") or secrets.token_hex(16)
 _writes: dict[str, deque] = defaultdict(deque)
 
@@ -192,16 +192,7 @@ async def get_usage(request: Request):
 @app.get("/api/config")
 async def get_config():
     """Which engines this server runs, so the page can say so (and grey out what's missing)."""
-    if os.getenv("STT_ENGINE") == "echo":
-        engine = "echo (test)"
-    elif os.getenv("GEMINI_API_KEY"):
-        try:
-            engine = "Gemini Live · " + await stt.pick_gemini_model(os.environ["GEMINI_API_KEY"])
-        except Exception as e:  # bad key, no Live models, network
-            log.warning("Gemini unavailable: %s", e)
-            engine = None
-    else:
-        engine = None
+    engine = stt.engine_name()
     return {"stt": engine, "tts": "Piper (open source, on this server)" if tts.available() else None}
 
 
@@ -302,7 +293,7 @@ async def transcribe(ws: WebSocket):
                 nonlocal last_event
                 async for ev in engine.events():
                     last_event = asyncio.get_running_loop().time()
-                    await ws.send_json({"type": "transcript", **ev})
+                    await ws.send_json(ev)
 
             out = asyncio.create_task(forward())
             try:
@@ -324,11 +315,15 @@ async def transcribe(ws: WebSocket):
                         out.result()
                         break
                 await engine.end()
-                # Let the last words arrive: wait until the engine has been quiet for a second (at most TAIL_SECONDS).
-                loop = asyncio.get_running_loop()
-                stop_at, last_event = loop.time(), max(last_event, loop.time())
-                while not out.done() and loop.time() - stop_at < TAIL_SECONDS and loop.time() - last_event < 1.0:
-                    await asyncio.sleep(0.1)
+                if getattr(engine, "ends_after_end", False):
+                    # The engine finishes once the audio it already has is transcribed.
+                    await asyncio.wait({out}, timeout=TAIL_SECONDS)
+                else:
+                    # Let the last words arrive: wait until the engine has been quiet for a second.
+                    loop = asyncio.get_running_loop()
+                    stop_at, last_event = loop.time(), max(last_event, loop.time())
+                    while not out.done() and loop.time() - stop_at < TAIL_SECONDS and loop.time() - last_event < 1.0:
+                        await asyncio.sleep(0.1)
             finally:
                 out.cancel()
         charged, seconds = True, received

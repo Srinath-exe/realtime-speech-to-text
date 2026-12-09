@@ -151,3 +151,48 @@ def test_writes_per_minute(client, monkeypatch):
     r = client.delete(f"/api/transcripts/{t['id']}")
     assert r.status_code == 429 and "Retry-After" in r.headers
     assert client.get("/api/transcripts").status_code == 200        # reading is never limited
+
+
+def test_whisper_stream_cuts_utterances_and_sends_partials():
+    """The voice-activity logic of the open-source engine, against a fake GPU service."""
+    import asyncio
+
+    import httpx
+    import numpy as np
+
+    from app.stt import WhisperStream
+
+    calls = []
+
+    def fake_service(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("health") or "health" in str(request.url):
+            return httpx.Response(200, json={"ok": True})
+        seconds = len(request.content) / 32000
+        calls.append((round(seconds, 1), request.headers.get("x-prompt")))
+        return httpx.Response(200, json={"text": f"utterance of {seconds:.1f}s", "language": "hi"})
+
+    tone = (np.sin(np.arange(16000) * 2 * np.pi * 220 / 16000) * 8000).astype(np.int16).tobytes()   # 1 s "speech"
+    quiet = b"\x00\x00" * 16000                                                                        # 1 s silence
+
+    async def run():
+        events = []
+        async with WhisperStream("https://x-transcribe.example", "t", transport=httpx.MockTransport(fake_service)) as w:
+            reader = asyncio.create_task(_collect(w, events))
+            for chunk in (quiet, tone, tone, quiet, tone, quiet):
+                for i in range(0, len(chunk), 3200):
+                    await w.send(chunk[i:i + 3200])
+                    await asyncio.sleep(0)
+            await w.end()
+            await asyncio.wait_for(reader, 5)
+        return events
+
+    async def _collect(w, events):
+        async for ev in w.events():
+            events.append(ev)
+
+    events = asyncio.run(run())
+    finals = [e["text"] for e in events if e["type"] == "transcript"]
+    # Two utterances: 2 s of speech + the 300 ms pre-roll + 500 ms of the pause that ended it, then 1 s + the same.
+    assert finals == ["utterance of 2.8s ", "utterance of 1.8s "]
+    assert any(e["type"] == "partial" and e["text"] for e in events)
+    assert all(prompt is None for _, prompt in calls)   # no prompt: it made Whisper translate Hindi into English
