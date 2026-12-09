@@ -1,4 +1,4 @@
-# Speech to Text: real-time Hindi + English transcription
+# Bolo: real-time Hindi + English speech to text
 
 Speak in Hindi, English or a mix of both (Hinglish) and the words appear on screen as you talk.
 Each recording is saved to PostgreSQL, and a history dashboard lets you search, read aloud, edit and delete transcripts.

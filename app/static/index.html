@@ -3,62 +3,98 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Speech to Text</title>
+  <title>Bolo · Live speech to text</title>
+  <meta name="description" content="Speak in Hindi, English or both and watch your words appear live.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600&family=Noto+Sans+Devanagari:wght@400;500;600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="static/style.css">
 </head>
 <body>
-  <header>
-    <h1>Speech to Text</h1>
-    <p class="sub">Speak in Hindi, English or both. Words appear as you talk, and every recording is saved below.</p>
-  </header>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <symbol id="i-mic" viewBox="0 0 24 24"><path d="M12 15a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-2.08A7 7 0 0 0 19 12h-2Z"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M11 5 6 9H3v6h3l5 4V5Zm4.5 3.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M5 15V6a2 2 0 0 1 2-2h8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+    <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16v4Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="m16 16 4 4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+  </svg>
+
+  <nav class="nav">
+    <a class="brand" href="./"><span class="dot"></span>Bolo</a>
+    <div class="nav-links">
+      <a href="#history">Transcripts</a>
+      <a href="docs" target="_blank" rel="noopener">API</a>
+      <a href="https://github.com/Srinath-exe/realtime-speech-to-text" target="_blank" rel="noopener">GitHub</a>
+    </div>
+  </nav>
 
   <main>
-    <section class="card recorder">
-      <div class="controls">
-        <button id="mic" class="mic" aria-pressed="false" title="Start recording">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-2.08A7 7 0 0 0 19 12h-2Z"/></svg>
-        </button>
-        <div class="meta">
-          <label>Language
-            <select id="lang">
-              <option value="hi-IN">Hindi + English (Hinglish)</option>
-              <option value="en-IN">English (India)</option>
-              <option value="en-US">English (US)</option>
-              <option value="mr-IN">Marathi</option>
-              <option value="kn-IN">Kannada</option>
-              <option value="ta-IN">Tamil</option>
-              <option value="te-IN">Telugu</option>
-            </select>
-          </label>
-          <span id="status" class="status">Press the mic and start speaking</span>
-          <span id="timer" class="timer">0:00</span>
-        </div>
+    <section class="hero">
+      <p class="eyebrow">Live speech to text</p>
+      <h1>Speak in Hindi, English,<br><em>or both.</em></h1>
+      <p class="lede">Your words appear as you say them. Every recording is saved, so you can search, edit or listen to it later.</p>
+
+      <div class="langs" role="radiogroup" aria-label="Language">
+        <button role="radio" data-lang="hi-IN" aria-checked="true">Hinglish</button>
+        <button role="radio" data-lang="en-IN" aria-checked="false">English</button>
+        <button role="radio" data-lang="mr-IN" aria-checked="false">मराठी</button>
+        <button role="radio" data-lang="kn-IN" aria-checked="false">ಕನ್ನಡ</button>
+        <button role="radio" data-lang="ta-IN" aria-checked="false">தமிழ்</button>
+        <button role="radio" data-lang="te-IN" aria-checked="false">తెలుగు</button>
       </div>
-      <div id="live" class="live" aria-live="polite"><span class="final"></span><span class="interim"></span></div>
+
+      <div class="stage">
+        <button id="mic" class="mic" aria-pressed="false" aria-label="Start recording">
+          <span class="ring"></span>
+          <svg class="ico-mic"><use href="#i-mic"/></svg>
+          <svg class="ico-stop"><use href="#i-stop"/></svg>
+        </button>
+        <p class="hint"><span id="status">Tap to start speaking</span><span id="timer" class="timer" hidden>0:00</span></p>
+      </div>
+
+      <div id="live" class="live" aria-live="polite">
+        <p class="placeholder">“Kal subah ki meeting ke liye mujhe ek reminder chahiye.”</p>
+        <p class="words"><span class="final"></span><span class="interim"></span></p>
+      </div>
       <p id="warn" class="warn" hidden></p>
     </section>
 
-    <section class="card history">
+    <section id="history" class="history">
       <div class="history-head">
-        <h2>History</h2>
-        <input id="search" type="search" placeholder="Search transcripts">
+        <div>
+          <h2>Transcripts</h2>
+          <p id="count" class="count"></p>
+        </div>
+        <label class="search">
+          <svg><use href="#i-search"/></svg>
+          <input id="search" type="search" placeholder="Search" aria-label="Search transcripts">
+        </label>
       </div>
       <ul id="list" class="list"></ul>
-      <p id="empty" class="empty" hidden>No transcripts yet. Record one above.</p>
+      <p id="empty" class="empty" hidden></p>
     </section>
   </main>
 
+  <footer class="footer">
+    <span>Bolo</span>
+    <span>FastAPI · PostgreSQL · Web Speech API</span>
+  </footer>
+
   <dialog id="editor">
-    <form method="dialog" id="edit-form">
+    <form method="dialog">
       <h3>Edit transcript</h3>
       <label>Title <input id="edit-title" maxlength="200" required></label>
-      <label>Text <textarea id="edit-text" rows="8" required></textarea></label>
+      <label>Text <textarea id="edit-text" rows="7" required></textarea></label>
       <div class="dialog-actions">
-        <button value="cancel" formnovalidate class="ghost">Cancel</button>
-        <button value="save" class="primary">Save</button>
+        <button value="cancel" formnovalidate class="btn ghost">Cancel</button>
+        <button value="save" class="btn solid">Save changes</button>
       </div>
     </form>
   </dialog>
+
+  <div id="toast" class="toast" role="status" hidden><span></span><button type="button">Undo</button></div>
 
   <script src="static/app.js"></script>
 </body>
