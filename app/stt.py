@@ -223,7 +223,7 @@ _local_lock: asyncio.Lock | None = None   # created inside the running loop
 
 
 def local_model():
-    """Whisper small (faster-whisper, int8) loaded once in this process."""
+    """Whisper base.en (faster-whisper, int8) loaded once in this process."""
     global _local_model
     if _local_model is None:
         from faster_whisper import WhisperModel
@@ -234,8 +234,8 @@ def local_model():
 
 
 class LocalWhisperStream(WhisperStream):
-    """The same voice-activity logic as WhisperStream, with Whisper small running on this server's CPU, in-process.
-    About 2.5-3.5 s per phrase here, so there are no partials: each phrase appears once its pause is heard."""
+    """The same voice-activity logic as WhisperStream, with Whisper base.en (English) running on this server's CPU,
+    in-process: about 1 s per phrase here. No partials: each phrase appears once its pause is heard."""
 
     PARTIAL_EVERY_S = 0
 
@@ -338,7 +338,7 @@ def engine_name() -> str | None:
     if os.getenv("STT_ENGINE") == "echo":
         return "echo (test)"
     if os.getenv("WHISPER_LOCAL_MODEL"):
-        return "Whisper small (open source, on this server's CPU)"
+        return "Whisper base.en (open source, on this server's CPU)"
     if os.getenv("WHISPER_URL") and os.getenv("WHISPER_TOKEN"):
         return "Whisper large-v3-turbo (open source, on our GPU)"
     if os.getenv("GEMINI_API_KEY"):

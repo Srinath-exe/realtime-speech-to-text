@@ -29,8 +29,8 @@ const setStatus = (msg) => { els.status.textContent = msg; };
 // ---------- mode ----------
 let mode = 'conversation', config = null;
 const PLACEHOLDER = {
-  conversation: 'Ask anything. “Bangalore mein ghoomne ki koi achhi jagah batao?”',
-  transcribe: '“Kal subah ki meeting ke liye mujhe ek reminder chahiye.”',
+  conversation: 'Ask anything. “What should I see in Bangalore this weekend?”',
+  transcribe: '“Remind me to call the bank before noon tomorrow.”',
 };
 function setMode(m) {
   if (session) return;

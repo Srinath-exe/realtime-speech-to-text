@@ -68,7 +68,7 @@ Browser                                        Server (FastAPI)                 
 
 ### Choosing the speech engine
 
-**Live now: Whisper small on the app server's CPU.** The demo runs Whisper small (faster-whisper, int8), loaded once
+**Live now: Whisper base.en (English) on the app server's CPU, about 1 s per phrase.** Earlier it ran Whisper small (faster-whisper, int8), loaded once
 inside the FastAPI process and baked into the Docker image, so there is no GPU and no outside speech service. Measured
 on this server (8-core AMD EPYC, 6 threads):
 
