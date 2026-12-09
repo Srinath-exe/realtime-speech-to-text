@@ -36,14 +36,7 @@
       <h1>Speak in Hindi, English,<br><em>or both.</em></h1>
       <p class="lede">Your words appear as you say them. Every recording is saved, so you can search, edit or listen to it later.</p>
 
-      <div class="langs" role="radiogroup" aria-label="Language">
-        <button role="radio" data-lang="hi-IN" aria-checked="true">Hinglish</button>
-        <button role="radio" data-lang="en-IN" aria-checked="false">English</button>
-        <button role="radio" data-lang="mr-IN" aria-checked="false">मराठी</button>
-        <button role="radio" data-lang="kn-IN" aria-checked="false">ಕನ್ನಡ</button>
-        <button role="radio" data-lang="ta-IN" aria-checked="false">தமிழ்</button>
-        <button role="radio" data-lang="te-IN" aria-checked="false">తెలుగు</button>
-      </div>
+      <p class="auto-lang"><span>हिंदी</span><span>English</span><span>Hinglish</span> detected automatically</p>
 
       <div class="stage">
         <button id="mic" class="mic" aria-pressed="false" aria-label="Start recording">
@@ -82,7 +75,7 @@
 
   <footer class="footer">
     <span>Bolo</span>
-    <span>FastAPI · PostgreSQL · Web Speech API</span>
+    <span id="engines"></span>
   </footer>
 
   <dialog id="editor">

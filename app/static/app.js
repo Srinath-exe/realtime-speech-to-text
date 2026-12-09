@@ -1,4 +1,6 @@
-// Bolo: live transcription in the browser (Web Speech API) + transcript history over the REST API.
+// Bolo: the microphone is streamed to our server over a WebSocket; the server's speech engine (Gemini Live)
+// sends the words back as they are recognised. Transcripts are saved and managed over the REST API, and read
+// aloud by the server's open-source TTS (Piper).
 const $ = (s) => document.querySelector(s);
 const api = (path, opts = {}) =>
   fetch('api/' + path, { headers: { 'Content-Type': 'application/json' }, ...opts }).then(async (r) => {
@@ -7,22 +9,28 @@ const api = (path, opts = {}) =>
   });
 
 const els = {
-  mic: $('#mic'), langs: $('.langs'), status: $('#status'), timer: $('#timer'), warn: $('#warn'),
+  mic: $('#mic'), status: $('#status'), timer: $('#timer'), warn: $('#warn'),
   live: $('#live'), final: $('#live .final'), interim: $('#live .interim'),
   list: $('#list'), empty: $('#empty'), count: $('#count'), search: $('#search'),
-  credits: $('#credits'), creditsText: $('#credits .credits-text'),
+  credits: $('#credits'), creditsText: $('#credits .credits-text'), engines: $('#engines'),
   editor: $('#editor'), editTitle: $('#edit-title'), editText: $('#edit-text'), toast: $('#toast'),
 };
-const LANG_NAMES = { 'hi-IN': 'Hinglish', 'en-IN': 'English', 'en-US': 'English', 'mr-IN': 'Marathi', 'kn-IN': 'Kannada', 'ta-IN': 'Tamil', 'te-IN': 'Telugu' };
-let lang = 'hi-IN';
+const DEVANAGARI = /[\u0900-\u097F]/, LATIN = /[A-Za-z]/;
+function langLabel(text) {
+  const d = DEVANAGARI.test(text), l = LATIN.test(text);
+  return d && l ? 'Hinglish' : d ? 'Hindi' : l ? 'English' : 'Speech';
+}
+function warn(msg) { els.warn.textContent = msg; els.warn.hidden = !msg; }
+function setStatus(msg) { els.status.textContent = msg; }
 
-// ---------- language pills ----------
-els.langs.addEventListener('click', (e) => {
-  const b = e.target.closest('button[data-lang]');
-  if (!b || recording) return;
-  lang = b.dataset.lang;
-  els.langs.querySelectorAll('button').forEach((x) => x.setAttribute('aria-checked', String(x === b)));
-});
+// ---------- what this server runs ----------
+let config = null;
+async function loadConfig() {
+  try { config = await api('config'); } catch { config = { stt: null, tts: null }; }
+  els.engines.textContent = [config.stt && 'Speech: ' + config.stt, config.tts && 'Voice: Piper (open source)'].filter(Boolean).join(' · ');
+  if (!config.stt) { els.mic.disabled = true; setStatus('Live transcription is offline right now'); }
+  drawCredits();
+}
 
 // ---------- daily credits ----------
 let usage = null;
@@ -40,113 +48,105 @@ function drawCredits(spent = 0) {
   els.creditsText.textContent = out
     ? `Daily limit reached · back in ${Math.ceil(usage.resets_in_seconds / 3600)} h`
     : `${fmtDur(left * 1000)} of ${usage.limit_seconds / 60} min left today`;
-  els.mic.disabled = out;
-  if (out && !recording) setStatus('You have used today\'s free recording time');
+  if (recording) return;
+  els.mic.disabled = out || (config && !config.stt);
+  if (out) setStatus('You have used today\'s free recording time');
 }
 
 // ---------- live transcription ----------
-const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-let rec = null, recording = false, finalText = '', startedAt = 0, tick = null;
+let session = null, recording = false, text = '', language = null, startedAt = 0, tick = null;
 
-function warn(msg) { els.warn.textContent = msg; els.warn.hidden = !msg; }
-function setStatus(msg) { els.status.textContent = msg; }
-
-function render(interim = '') {
-  els.final.textContent = finalText;
-  els.interim.textContent = interim ? (finalText ? ' ' : '') + interim : '';
-  els.live.classList.toggle('has-words', Boolean(finalText || interim));
+function render() {
+  els.final.textContent = text;
+  els.live.classList.toggle('has-words', Boolean(text.trim()));
 }
 
-function makeRecognizer() {
-  const r = new Recognition();
-  r.lang = lang;
-  r.continuous = true;
-  r.interimResults = true;
-  r.onresult = (e) => {
-    let interim = '';
-    for (let i = e.resultIndex; i < e.results.length; i++) {
-      const t = e.results[i][0].transcript.trim();
-      if (e.results[i].isFinal) finalText = (finalText + ' ' + t).trim();
-      else interim += t + ' ';
-    }
-    render(interim.trim());
-  };
-  r.onerror = (e) => {
-    if (e.error === 'no-speech' || e.error === 'aborted') return;
-    if (e.error === 'not-allowed' || e.error === 'service-not-allowed') warn('Microphone access is blocked. Allow it from the address bar and try again.');
-    else if (e.error === 'network') warn('The speech service could not be reached. Check your connection.');
-    else warn('Recognition error: ' + e.error);
-    stop(false);
-  };
-  // The browser ends a session after a pause or about a minute; keep listening until the user presses stop.
-  r.onend = () => { if (recording) { try { r.start(); } catch { /* already started */ } } };
-  return r;
+function wsUrl() {
+  const u = new URL('ws/transcribe', location.href);
+  u.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return u;
 }
 
-// Microphone level for the pulsing ring (purely visual; recognition works without it).
-let meter = null;
-async function startMeter() {
-  try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    const ctx = new AudioContext();
-    const analyser = ctx.createAnalyser(); analyser.fftSize = 512;
-    ctx.createMediaStreamSource(stream).connect(analyser);
-    const buf = new Uint8Array(analyser.fftSize);
-    const loop = () => {
-      analyser.getByteTimeDomainData(buf);
-      let sum = 0; for (const v of buf) sum += ((v - 128) / 128) ** 2;
-      els.mic.style.setProperty('--level', Math.min(1, Math.sqrt(sum / buf.length) * 5).toFixed(3));
-      meter.raf = requestAnimationFrame(loop);
-    };
-    meter = { stream, ctx, raf: 0 }; loop();
-  } catch { /* no meter, no problem */ }
-}
-function stopMeter() {
-  if (!meter) return;
-  cancelAnimationFrame(meter.raf); meter.stream.getTracks().forEach((t) => t.stop()); meter.ctx.close();
-  meter = null; els.mic.style.setProperty('--level', 0);
+async function openAudio(stream) {
+  // Ask for 16 kHz (what speech engines expect); browsers that refuse get their own rate, resampled in the worklet.
+  let ctx, source;
+  try { ctx = new AudioContext({ sampleRate: 16000 }); source = ctx.createMediaStreamSource(stream); }
+  catch { ctx?.close(); ctx = new AudioContext(); source = ctx.createMediaStreamSource(stream); }
+  await ctx.audioWorklet.addModule('static/capture-worklet.js');
+  const node = new AudioWorkletNode(ctx, 'capture');
+  source.connect(node); node.connect(ctx.destination); // the node outputs silence; connecting keeps it running
+  return { ctx, node };
 }
 
-function start() {
-  if (!Recognition) return warn('Live transcription needs Chrome, Edge or Safari.');
+async function start() {
+  if (!config?.stt || recording) return;
   if (usage && (usage.remaining_seconds <= 0 || usage.saves >= usage.limit_saves)) return drawCredits();
-  warn('');
-  finalText = ''; render();
-  rec = makeRecognizer();
-  try { rec.start(); } catch (err) { return warn(String(err)); }
+  warn(''); text = ''; language = null; render();
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+  } catch {
+    return warn('Microphone access is blocked. Allow it from the address bar and try again.');
+  }
   recording = true; startedAt = Date.now();
   els.mic.classList.add('on'); els.mic.setAttribute('aria-pressed', 'true'); els.mic.setAttribute('aria-label', 'Stop and save');
-  els.langs.querySelectorAll('button').forEach((b) => (b.disabled = true));
-  setStatus('Listening · tap to stop and save');
-  els.timer.hidden = false; els.timer.textContent = '0:00';
-  tick = setInterval(() => {
-    const ms = Date.now() - startedAt;
-    els.timer.textContent = fmtDur(ms);
-    drawCredits(ms / 1000);
-    if (usage && ms / 1000 >= usage.remaining_seconds) { stop(); setTimeout(() => warn('Recording stopped: that was the last of today\'s free minutes.'), 0); }
-  }, 250);
-  startMeter();
+  setStatus('Connecting…');
+
+  const s = { stream, ws: new WebSocket(wsUrl()), ready: false, queued: [], done: null };
+  session = s;
+  s.ws.binaryType = 'arraybuffer';
+  s.ws.onmessage = (e) => {
+    const m = JSON.parse(e.data);
+    if (m.type === 'ready') {
+      s.ready = true; s.queued.forEach((f) => s.ws.send(f)); s.queued = [];
+      setStatus('Listening · tap to stop and save');
+      els.timer.hidden = false;
+      tick = setInterval(() => { const ms = Date.now() - startedAt; els.timer.textContent = fmtDur(ms); drawCredits(ms / 1000); }, 250);
+    } else if (m.type === 'transcript') {
+      text += m.text; if (m.language) language = m.language; render();
+    } else if (m.type === 'limit') {
+      warn('Recording stopped: that was the last of today\'s free minutes.'); stop();
+    } else if (m.type === 'error') {
+      warn(m.message);
+    } else if (m.type === 'done') {
+      s.done?.();
+    }
+  };
+  s.ws.onclose = () => { s.done?.(); if (session === s) stop(); };
+  try { Object.assign(s, await openAudio(stream)); }
+  catch (err) { warn('Could not open the microphone: ' + err.message); return stop(); }
+  if (session !== s) { s.ctx.close(); return; } // stopped while the audio was starting
+
+  s.node.port.onmessage = ({ data }) => {
+    els.mic.style.setProperty('--level', Math.min(1, data.level * 6).toFixed(3));
+    if (s.ready && s.ws.readyState === WebSocket.OPEN) s.ws.send(data.pcm);
+    else if (!s.ready && s.queued.length < 30) s.queued.push(data.pcm); // keep the first 3 s while connecting
+  };
 }
 
-async function stop(save = true) {
-  recording = false;
-  clearInterval(tick); stopMeter();
+async function stop() {
+  const s = session;
+  if (!recording || !s) return;
+  recording = false; session = null;
+  clearInterval(tick);
   els.mic.classList.remove('on'); els.mic.setAttribute('aria-pressed', 'false'); els.mic.setAttribute('aria-label', 'Start recording');
-  els.langs.querySelectorAll('button').forEach((b) => (b.disabled = false));
-  els.timer.hidden = true;
-  if (rec) {
-    // Wait for the last result to arrive before saving.
-    await new Promise((done) => { rec.onend = done; try { rec.stop(); } catch { done(); } setTimeout(done, 1500); });
-    rec = null;
+  els.mic.style.setProperty('--level', 0);
+  els.timer.hidden = true; els.timer.textContent = '0:00';
+  s.stream.getTracks().forEach((t) => t.stop());
+  s.ctx?.close();
+  if (s.ws.readyState === WebSocket.OPEN) {
+    // Tell the server we're done and wait for the last words (it answers "done").
+    setStatus('Finishing…');
+    s.ws.send('stop');
+    await new Promise((resolve) => { s.done = resolve; setTimeout(resolve, 7000); });
   }
-  const leftover = els.interim.textContent.trim();
-  if (leftover) finalText = (finalText + ' ' + leftover).trim();
-  render();
-  if (!save) return setStatus('Tap to start speaking');
-  if (!finalText) return setStatus('Nothing was heard · tap to try again');
+  s.ws.close();
+  text = text.trim(); render();
+  if (!text) { setStatus('Nothing was heard · tap to try again'); return loadUsage(); }
   setStatus('Saving…');
   try {
-    await api('transcripts', { method: 'POST', body: JSON.stringify({ text: finalText, language: lang, duration_ms: Date.now() - startedAt }) });
+    const lang = language || (DEVANAGARI.test(text) ? 'hi-IN' : 'en-IN');
+    await api('transcripts', { method: 'POST', body: JSON.stringify({ text, language: lang, duration_ms: Date.now() - startedAt }) });
     setStatus('Saved · tap to record again');
     loadHistory();
   } catch (err) { warn('Not saved: ' + err.message + ' Your text is still above, so you can copy it.'); setStatus('Not saved'); }
@@ -193,7 +193,7 @@ function iconButton(icon, label, onClick, cls = '') {
 function card(t) {
   const li = document.createElement('li'); li.className = 'card';
   const meta = document.createElement('div'); meta.className = 'card-meta';
-  const tag = document.createElement('span'); tag.className = 'tag'; tag.textContent = LANG_NAMES[t.language] || t.language;
+  const tag = document.createElement('span'); tag.className = 'tag'; tag.textContent = langLabel(t.text);
   const dur = document.createElement('span'); dur.textContent = fmtDur(t.duration_ms) + (t.updated_at !== t.created_at ? ' · edited' : '');
   meta.append(tag, dur);
   // The default title is just the first words of the text: show a heading only when it says something else.
@@ -204,7 +204,7 @@ function card(t) {
   const when = document.createElement('span'); when.className = 'when'; when.textContent = fmtWhen(t.created_at);
   const actions = document.createElement('div'); actions.className = 'actions';
   actions.append(
-    iconButton('play', 'Listen', () => speak(t)),
+    iconButton('play', 'Listen', (e) => speak(t, e.currentTarget)),
     iconButton('copy', 'Copy text', (e) => navigator.clipboard.writeText(t.text).then(() => {
       const b = e.currentTarget; b.classList.add('done'); setTimeout(() => b.classList.remove('done'), 1200);
     })),
@@ -216,15 +216,23 @@ function card(t) {
   return li;
 }
 
-// Text to speech with the browser's own voices.
-function speak(t) {
-  if (!('speechSynthesis' in window)) return warn('This browser cannot read text aloud.');
-  speechSynthesis.cancel();
-  const u = new SpeechSynthesisUtterance(t.text);
-  u.lang = t.language;
-  const voice = speechSynthesis.getVoices().find((v) => v.lang.replace('_', '-') === t.language);
-  if (voice) u.voice = voice;
-  speechSynthesis.speak(u);
+// Read aloud: WAV made on the server by Piper (open-source TTS). Pressing again stops it.
+let playing = null;
+async function speak(t, btn) {
+  const again = playing?.id === t.id;
+  if (playing) { playing.audio.pause(); playing.btn.classList.remove('playing'); URL.revokeObjectURL(playing.url); playing = null; }
+  if (again) return;
+  btn.classList.add('busy');
+  try {
+    const r = await fetch(`api/transcripts/${t.id}/speech`);
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
+    const url = URL.createObjectURL(await r.blob()), audio = new Audio(url);
+    playing = { id: t.id, audio, btn, url };
+    btn.classList.add('playing');
+    audio.onended = () => { btn.classList.remove('playing'); URL.revokeObjectURL(url); if (playing?.audio === audio) playing = null; };
+    await audio.play();
+  } catch (err) { warn('Could not read aloud: ' + err.message); }
+  finally { btn.classList.remove('busy'); }
 }
 
 function openEditor(t) {
@@ -266,6 +274,6 @@ window.addEventListener('pagehide', () => { if (pendingDelete) fetch('api/transc
 let searchTimer;
 els.search.addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(loadHistory, 250); });
 
-if (!Recognition) warn('Live transcription needs Chrome, Edge or Safari. You can still browse and edit saved transcripts.');
 loadHistory();
 loadUsage();
+loadConfig();

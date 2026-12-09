@@ -44,14 +44,9 @@ h1 {
 h1 em { font-style: italic; color: var(--muted); }
 .lede { max-width: 520px; margin: 22px auto 0; font-size: 17px; color: var(--muted); }
 
-.langs { display: inline-flex; flex-wrap: wrap; justify-content: center; gap: 4px; margin-top: 40px; padding: 4px; border-radius: 999px; background: #f1ede7; }
-.langs button {
-  border: 0; background: transparent; padding: 8px 16px; border-radius: 999px; font-size: 14px; color: var(--muted);
-  transition: background .2s, color .2s, box-shadow .2s;
-}
-.langs button:hover { color: var(--ink); }
-.langs button[aria-checked="true"] { background: var(--surface); color: var(--ink); box-shadow: 0 1px 3px rgba(22,24,29,.08); }
-.langs button:disabled { cursor: default; }
+.auto-lang { display: inline-flex; align-items: center; gap: 8px; margin: 36px 0 0; font-size: 13.5px; color: var(--muted); }
+.auto-lang span { padding: 5px 12px; border-radius: 999px; background: #f1ede7; color: var(--ink); font-size: 13px; }
+.auto-lang span:last-child { margin-right: 4px; }
 
 /* mic */
 .stage { margin-top: 44px; display: flex; flex-direction: column; align-items: center; gap: 16px; }
@@ -137,6 +132,8 @@ h1 em { font-style: italic; color: var(--muted); }
 .icon-btn:hover { background: #f4f1ec; color: var(--ink); }
 .icon-btn.danger:hover { background: #fdecea; color: #c2402a; }
 .icon-btn.done { color: #2f8a57; }
+.icon-btn.playing { color: var(--accent); background: var(--accent-soft); }
+.icon-btn.busy { opacity: .4; pointer-events: none; }
 .empty { text-align: center; padding: 48px 0; color: var(--muted); font-size: 15px; }
 
 .footer {
@@ -180,9 +177,7 @@ dialog textarea { resize: vertical; line-height: 1.55; }
   .nav-links { gap: 18px; }
   main { padding: 0 20px; }
   .hero { padding-top: 36px; }
-  .langs { flex-wrap: nowrap; max-width: 100%; overflow-x: auto; justify-content: flex-start; scrollbar-width: none; }
-  .langs::-webkit-scrollbar { display: none; }
-  .langs button { flex: none; }
+  .auto-lang { flex-wrap: wrap; justify-content: center; }
   .live { padding: 22px; }
   .words { font-size: 19px; }
   .placeholder { font-size: 20px; }

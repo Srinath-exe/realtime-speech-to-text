@@ -1,12 +1,17 @@
 """Speech to Text: FastAPI backend.
 
-Serves the single-page frontend (app/static) and a small REST API over a Postgres table of transcripts.
-Speech recognition itself runs live in the browser (Web Speech API), so the server only stores and manages text.
+  /ws/transcribe          WebSocket: the browser streams microphone audio (16 kHz PCM), the server streams it to the
+                          speech engine (Gemini Live, app/stt.py) and sends the words back as they are recognised.
+  /api/transcripts        REST CRUD over the transcripts table in PostgreSQL.
+  /api/transcripts/{id}/speech   the transcript read aloud by Piper, an open-source TTS running here (app/tts.py).
 
 Fair use: each visitor (a salted hash of the IP that changes every day, so no address is stored) gets a daily budget of
-recorded minutes and saves, plus a per-minute cap on writes. See "Credits and rate limits" below.
+streamed minutes and saves, plus a per-minute cap on writes. See "Credits and rate limits" below.
 """
+import asyncio
 import hashlib
+import logging
+import math
 import os
 import secrets
 import time
@@ -16,10 +21,15 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import asyncpg
-from fastapi import Depends, FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, Response
+from starlette.requests import HTTPConnection
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+
+from app import stt, tts
+
+log = logging.getLogger("app")
 
 DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://stt:stt@localhost:5432/stt")
 STATIC = Path(__file__).parent / "static"
@@ -57,11 +67,12 @@ async def lifespan(app: FastAPI):
 
 
 # ---------- credits and rate limits ----------
-DAILY_SECONDS = int(os.getenv("DAILY_SECONDS", 600))         # recorded audio a visitor can save per day (10 min)
+DAILY_SECONDS = int(os.getenv("DAILY_SECONDS", 600))         # audio a visitor can stream per day (10 min)
 DAILY_SAVES = int(os.getenv("DAILY_SAVES", 30))              # transcripts a visitor can save per day
-WRITES_PER_MINUTE = int(os.getenv("WRITES_PER_MINUTE", 20))  # create / edit / delete requests per minute
-GRACE_SECONDS = 60          # a recording that starts with credit left may run this far past the budget
-SECONDS_PER_WORD = 0.4      # people speak ~2.5 words a second: the floor charged when a client reports a short duration
+WRITES_PER_MINUTE = int(os.getenv("WRITES_PER_MINUTE", 20))  # create / edit / delete / read-aloud requests per minute
+MAX_RECORDING_SECONDS = int(os.getenv("MAX_RECORDING_SECONDS", 300))  # one recording
+MAX_SESSIONS = int(os.getenv("MAX_SESSIONS", 5))             # live recordings at once, all visitors together
+TAIL_SECONDS = 4.0          # after stop, how long we wait for the engine's last words
 SALT = os.getenv("RATE_SALT") or secrets.token_hex(16)
 _writes: dict[str, deque] = defaultdict(deque)
 
@@ -75,9 +86,13 @@ def seconds_to_reset() -> int:
     return int((datetime.combine(now.date() + timedelta(days=1), datetime.min.time(), timezone.utc) - now).total_seconds()) + 1
 
 
-def client_id(request: Request) -> str:
+def client_id(request: HTTPConnection) -> str:
     """Who is asking: nginx sets X-Real-IP to the connecting address (it can't be spoofed through the proxy)."""
     ip = request.headers.get("x-real-ip") or (request.client.host if request.client else "unknown")
+    return hashlib.sha256(f"{SALT}|{today()}|{ip}".encode()).hexdigest()[:32]
+
+
+def client_id_for_tests(ip: str) -> str:
     return hashlib.sha256(f"{SALT}|{today()}|{ip}".encode()).hexdigest()[:32]
 
 
@@ -94,8 +109,14 @@ def write_limit(request: Request) -> str:
     return who
 
 
-def charge(text: str, duration_ms: int) -> int:
-    return max(round(duration_ms / 1000), round(len(text.split()) * SECONDS_PER_WORD), 1)
+_sessions: set[str] = set()   # visitors with a live recording (one each)
+
+
+async def spend_seconds(who: str, seconds: int) -> None:
+    await app.state.db.execute(
+        """INSERT INTO usage (day, client, seconds) VALUES ($1, $2, LEAST($3::int, $4::int))
+           ON CONFLICT (day, client) DO UPDATE SET seconds = LEAST($3::int, usage.seconds + $4::int)""",
+        today(), who, DAILY_SECONDS, seconds)
 
 
 async def usage_of(who: str) -> dict:
@@ -168,25 +189,35 @@ async def get_usage(request: Request):
     return await usage_of(client_id(request))
 
 
+@app.get("/api/config")
+async def get_config():
+    """Which engines this server runs, so the page can say so (and grey out what's missing)."""
+    if os.getenv("STT_ENGINE") == "echo":
+        engine = "echo (test)"
+    elif os.getenv("GEMINI_API_KEY"):
+        try:
+            engine = "Gemini Live · " + await stt.pick_gemini_model(os.environ["GEMINI_API_KEY"])
+        except Exception as e:  # bad key, no Live models, network
+            log.warning("Gemini unavailable: %s", e)
+            engine = None
+    else:
+        engine = None
+    return {"stt": engine, "tts": "Piper (open source, on this server)" if tts.available() else None}
+
+
 @app.post("/api/transcripts", response_model=Transcript, status_code=201)
 async def create_transcript(body: TranscriptIn, who: str = Depends(write_limit)):
     text = body.text.strip()
     if not text:
         raise HTTPException(422, "Text is empty")
-    cost = charge(text, body.duration_ms)
     async with app.state.db.acquire() as con, con.transaction():
-        # Spend the credits and save in one transaction; the row lock on usage makes parallel saves queue up.
+        # Count the save and store it in one transaction; the row lock on usage makes parallel saves queue up.
         used = await con.fetchrow(
-            """INSERT INTO usage (day, client) VALUES ($1, $2) ON CONFLICT (day, client) DO UPDATE SET day = EXCLUDED.day
-               RETURNING seconds, saves""", today(), who)
-        reset = {"Retry-After": str(seconds_to_reset())}
-        if used["saves"] >= DAILY_SAVES:
-            raise HTTPException(429, f"Daily limit reached: {DAILY_SAVES} saves a day. It resets at midnight UTC.", headers=reset)
-        if used["seconds"] >= DAILY_SECONDS or used["seconds"] + cost > DAILY_SECONDS + GRACE_SECONDS:
-            raise HTTPException(429, f"Daily limit reached: {DAILY_SECONDS // 60} minutes of recording a day. "
-                                     "It resets at midnight UTC.", headers=reset)
-        await con.execute("UPDATE usage SET seconds = LEAST($3, seconds + $4), saves = saves + 1 WHERE day = $1 AND client = $2",
-                          today(), who, DAILY_SECONDS, cost)
+            """INSERT INTO usage (day, client, saves) VALUES ($1, $2, 1)
+               ON CONFLICT (day, client) DO UPDATE SET saves = usage.saves + 1 RETURNING saves""", today(), who)
+        if used["saves"] > DAILY_SAVES:
+            raise HTTPException(429, f"Daily limit reached: {DAILY_SAVES} saves a day. It resets at midnight UTC.",
+                                headers={"Retry-After": str(seconds_to_reset())})
         row = await con.fetchrow(
             f"INSERT INTO transcripts (title, text, language, duration_ms) VALUES ($1, $2, $3, $4) RETURNING {COLUMNS}",
             (body.title or "").strip() or default_title(text), text, body.language, body.duration_ms,
@@ -211,6 +242,111 @@ async def delete_transcript(tid: int, _: str = Depends(write_limit)):
     result = await app.state.db.execute("DELETE FROM transcripts WHERE id = $1", tid)
     if result.endswith(" 0"):
         raise HTTPException(404, "Transcript not found")
+
+
+_tts_lock = asyncio.Lock()   # one synthesis at a time keeps the CPU free for everything else
+TTS_MAX_CHARS = 2000
+
+
+@app.get("/api/transcripts/{tid}/speech")
+async def speak_transcript(tid: int, _: str = Depends(write_limit)):
+    """The transcript read aloud (WAV), synthesised on this server by Piper."""
+    if not tts.available():
+        raise HTTPException(503, "Text to speech is not installed on this server")
+    text = await app.state.db.fetchval("SELECT text FROM transcripts WHERE id = $1", tid)
+    if text is None:
+        raise HTTPException(404, "Transcript not found")
+    async with _tts_lock:
+        wav = await asyncio.to_thread(tts.synthesize, text[:TTS_MAX_CHARS])
+    return Response(wav, media_type="audio/wav", headers={"Cache-Control": "private, max-age=300"})
+
+
+@app.websocket("/ws/transcribe")
+async def transcribe(ws: WebSocket):
+    """Live transcription. Client -> server: binary frames of 16 kHz mono 16-bit PCM, then the text "stop".
+    Server -> client JSON: {"type": "ready"}, {"type": "transcript", "text", "final", "language"} as words arrive,
+    {"type": "limit"} when the visitor's minutes run out, {"type": "error", "message"}, and {"type": "done", "seconds"}.
+    Minutes are charged for the audio the server actually received."""
+    await ws.accept()
+    who = client_id(ws)
+
+    async def fail(message: str, code: int = 1011):
+        await ws.send_json({"type": "error", "message": message})
+        await ws.close(code)
+
+    remaining = (await usage_of(who))["remaining_seconds"]
+    if remaining <= 0:
+        return await fail(f"Daily limit reached: {DAILY_SECONDS // 60} minutes a day. It resets at midnight UTC.", 4429)
+    if who in _sessions:
+        return await fail("You already have a recording running in another tab.", 4409)
+    if len(_sessions) >= MAX_SESSIONS:
+        return await fail("The service is busy right now. Please try again in a minute.", 4503)
+    try:
+        engine = await stt.make_engine()
+    except Exception as e:
+        log.exception("engine")
+        return await fail(f"The speech service is unavailable: {e}")
+    if engine is None:
+        return await fail("Speech to text is not configured on this server.")
+
+    budget = min(remaining, MAX_RECORDING_SECONDS) * stt.BYTES_PER_SECOND
+    received = 0
+    charged = False
+    _sessions.add(who)
+    try:
+        async with engine:
+            await ws.send_json({"type": "ready"})
+            last_event = asyncio.get_running_loop().time()
+
+            async def forward():
+                nonlocal last_event
+                async for ev in engine.events():
+                    last_event = asyncio.get_running_loop().time()
+                    await ws.send_json({"type": "transcript", **ev})
+
+            out = asyncio.create_task(forward())
+            try:
+                while True:
+                    msg = await ws.receive()
+                    if msg["type"] == "websocket.disconnect":
+                        raise WebSocketDisconnect()
+                    if msg.get("bytes"):
+                        chunk = msg["bytes"][: max(0, budget - received)]
+                        received += len(chunk)
+                        if chunk:
+                            await engine.send(chunk)
+                        if received >= budget:
+                            await ws.send_json({"type": "limit"})
+                            break
+                    elif msg.get("text") == "stop":
+                        break
+                    if out.done():  # the engine stopped on its own (error or closed session)
+                        out.result()
+                        break
+                await engine.end()
+                # Let the last words arrive: wait until the engine has been quiet for a second (at most TAIL_SECONDS).
+                loop = asyncio.get_running_loop()
+                stop_at, last_event = loop.time(), max(last_event, loop.time())
+                while not out.done() and loop.time() - stop_at < TAIL_SECONDS and loop.time() - last_event < 1.0:
+                    await asyncio.sleep(0.1)
+            finally:
+                out.cancel()
+        charged, seconds = True, received
+        await spend_seconds(who, math.ceil(seconds / stt.BYTES_PER_SECOND))   # before "done", so the page sees it
+        await ws.send_json({"type": "done", "seconds": round(seconds / stt.BYTES_PER_SECOND, 1)})
+        await ws.close()
+    except WebSocketDisconnect:
+        pass
+    except Exception as e:
+        log.exception("transcription session")
+        try:
+            await fail(f"The speech service failed: {e}")
+        except Exception:
+            pass
+    finally:
+        _sessions.discard(who)
+        if received and not charged:
+            await spend_seconds(who, math.ceil(received / stt.BYTES_PER_SECOND))
 
 
 @app.get("/")

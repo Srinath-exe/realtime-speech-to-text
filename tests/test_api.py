@@ -1,11 +1,15 @@
 """API tests. Need a Postgres database: DATABASE_URL (a throwaway one, the table is emptied)."""
 import os
 
+import io
+import wave
+
 import pytest
 from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
 os.environ.setdefault("DATABASE_URL", "postgresql://stt:stt@localhost:5432/stt_test")
-os.environ.update(DAILY_SECONDS="120", DAILY_SAVES="5", WRITES_PER_MINUTE="1000")
+os.environ.update(DAILY_SECONDS="120", DAILY_SAVES="5", WRITES_PER_MINUTE="1000", STT_ENGINE="echo")
 from app import main  # noqa: E402
 from app.main import app  # noqa: E402
 
@@ -56,23 +60,73 @@ def test_validation(client):
     assert client.put("/api/transcripts/999", json={"title": "x"}).status_code == 404
 
 
-def test_daily_recording_budget(client):
-    # 120 s a day plus 60 s grace for the recording that crosses the line.
-    assert client.post("/api/transcripts", json={"text": "first", "duration_ms": 100_000}).status_code == 201
-    u = client.get("/api/usage").json()
-    assert (u["used_seconds"], u["remaining_seconds"], u["saves"]) == (100, 20, 1)
-    too_long = client.post("/api/transcripts", json={"text": "far too long", "duration_ms": 90_000})
-    assert too_long.status_code == 429 and "minutes of recording" in too_long.json()["detail"]
-    assert client.post("/api/transcripts", json={"text": "crosses the line", "duration_ms": 50_000}).status_code == 201
+SECOND = b"\x00\x00" * 16000   # one second of 16 kHz 16-bit silence
+
+
+def stream(ws, seconds: float, chunk: float = 0.25):
+    for _ in range(int(seconds / chunk)):
+        ws.send_bytes(SECOND[: int(len(SECOND) * chunk)])
+
+
+def drain(ws) -> list[dict]:
+    events = []
+    while True:
+        ev = ws.receive_json()
+        events.append(ev)
+        if ev["type"] in ("done", "error"):
+            return events
+
+
+def test_live_transcription_streams_words_and_charges_seconds(client):
+    with client.websocket_connect("/ws/transcribe") as ws:
+        assert ws.receive_json() == {"type": "ready"}
+        stream(ws, 3)
+        ws.send_text("stop")
+        events = drain(ws)
+    words = [e["text"] for e in events if e["type"] == "transcript"]
+    assert "".join(words) == "shabd shabd shabd "
+    assert events[-1] == {"type": "done", "seconds": 3.0}
+    assert client.get("/api/usage").json()["used_seconds"] == 3
+
+
+def test_recording_stops_when_minutes_run_out(client):
+    client.portal.call(main.spend_seconds, main.client_id_for_tests("testclient"), 118)
+    with client.websocket_connect("/ws/transcribe") as ws:
+        ws.receive_json()
+        stream(ws, 5)
+        events = drain(ws)
+    assert {"type": "limit"} in events and events[-1]["seconds"] == 2.0
     assert client.get("/api/usage").json()["remaining_seconds"] == 0
-    r = client.post("/api/transcripts", json={"text": "one more", "duration_ms": 1_000})
-    assert r.status_code == 429 and int(r.headers["Retry-After"]) > 0
-    assert len(client.get("/api/transcripts").json()) == 2   # rejected saves store nothing
+    with client.websocket_connect("/ws/transcribe") as ws:   # no minutes left: refused
+        ev = ws.receive_json()
+        assert ev["type"] == "error" and "Daily limit" in ev["message"]
+        with pytest.raises(WebSocketDisconnect) as closed:
+            ws.receive_json()
+        assert closed.value.code == 4429
 
 
-def test_short_duration_is_charged_by_words(client):
-    client.post("/api/transcripts", json={"text": " ".join(["shabd"] * 50), "duration_ms": 0})
-    assert client.get("/api/usage").json()["used_seconds"] == 20     # 50 words x 0.4 s
+def test_one_live_recording_per_visitor(client):
+    with client.websocket_connect("/ws/transcribe") as first:
+        assert first.receive_json()["type"] == "ready"
+        with client.websocket_connect("/ws/transcribe") as second:
+            assert "another tab" in second.receive_json()["message"]
+        first.send_text("stop")
+        assert drain(first)[-1]["type"] == "done"
+
+
+def test_read_aloud_is_a_wav(client):
+    if not main.tts.available():
+        pytest.skip("Piper voices not downloaded")
+    t = client.post("/api/transcripts", json={"text": "नमस्ते, this is a test."}).json()
+    r = client.get(f"/api/transcripts/{t['id']}/speech")
+    assert r.status_code == 200 and r.headers["content-type"] == "audio/wav"
+    w = wave.open(io.BytesIO(r.content))
+    assert w.getframerate() == 22050 and w.getnframes() / w.getframerate() > 1
+    assert client.get("/api/transcripts/999/speech").status_code == 404
+
+
+def test_config_names_the_engines(client):
+    assert client.get("/api/config").json()["stt"] == "echo (test)"
 
 
 def test_daily_save_count(client):
