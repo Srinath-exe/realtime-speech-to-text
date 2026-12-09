@@ -11,6 +11,9 @@ for v in ["hi/hi_IN/priyamvada/medium/hi_IN-priyamvada-medium", "en/en_US/hfc_fe
         urllib.request.urlretrieve(f"https://huggingface.co/rhasspy/piper-voices/resolve/main/{v}{ext}", "voices/" + v.split("/")[-1] + ext)
 PY
 ENV VOICES_DIR=/srv/voices
+# Speech recognition: Whisper small (open source), run on this server's CPU with faster-whisper (int8).
+RUN python -c "from faster_whisper import download_model; download_model('small', output_dir='/srv/whisper-small')"
+ENV WHISPER_LOCAL_MODEL=/srv/whisper-small
 COPY app ./app
 EXPOSE 8000
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

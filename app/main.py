@@ -67,6 +67,8 @@ async def lifespan(app: FastAPI):
     app.state.db = await asyncpg.create_pool(DATABASE_URL, min_size=1, max_size=5)
     async with app.state.db.acquire() as con:
         await con.execute(SCHEMA)
+    if os.getenv("WHISPER_LOCAL_MODEL"):   # load the CPU speech model now, not on the first phrase
+        asyncio.get_running_loop().run_in_executor(None, stt.local_model)
     if tts.available():   # load both Piper voices now, not on the first reply (about 1 s)
         asyncio.get_running_loop().run_in_executor(None, tts.pcm, "नमस्ते hello")
     yield

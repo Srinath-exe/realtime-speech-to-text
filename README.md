@@ -68,6 +68,21 @@ Browser                                        Server (FastAPI)                 
 
 ### Choosing the speech engine
 
+**Live now: Whisper small on the app server's CPU.** The demo runs Whisper small (faster-whisper, int8), loaded once
+inside the FastAPI process and baked into the Docker image, so there is no GPU and no outside speech service. Measured
+on this server (8-core AMD EPYC, 6 threads):
+
+| Model | Hindi phrase (6 s) | English phrase (3.6 s) | Result |
+| --- | --- | --- | --- |
+| Whisper base | 1.7 s | 1.1 s | writes Hindi in Urdu script, so it can't be used |
+| **Whisper small** | **3.4 s** | **2.7 s** | correct Devanagari Hindi and English |
+| Whisper large-v3-turbo | 11 s | 15 s | most accurate, too slow on a CPU |
+
+Phrases appear a moment after each pause, with no partial text: on a CPU every partial would delay the final words.
+Set `WHISPER_LOCAL_MODEL` to empty and `WHISPER_URL` to use the GPU service below instead (faster and more accurate).
+
+The GPU option, kept in the repo:
+
 The brief asks for a self-deployed open-source service. Whisper large-v3-turbo handles Hindi, English and code-mixed
 speech well. On the app server's CPU, though, it needs 6–14 s for a 3–4 s phrase, which is far from real time. So it
 runs as its own small GPU service:

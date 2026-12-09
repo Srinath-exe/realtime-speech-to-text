@@ -281,7 +281,10 @@ async def make_conversation(llm: str | None):
     model = llm or DEFAULT_LLM
     if model not in LLMS or not os.getenv("CEREBRAS_API_KEY") or not tts.available():
         return None
-    if not (os.getenv("WHISPER_URL") and os.getenv("WHISPER_TOKEN")):
+    if os.getenv("WHISPER_LOCAL_MODEL"):
+        ear = stt.LocalWhisperStream()
+    elif os.getenv("WHISPER_URL") and os.getenv("WHISPER_TOKEN"):
+        ear = stt.WhisperStream(os.environ["WHISPER_URL"], os.environ["WHISPER_TOKEN"])
+    else:
         return None
-    ear = stt.WhisperStream(os.environ["WHISPER_URL"], os.environ["WHISPER_TOKEN"])
     return Conversation(ear, CerebrasChat(os.environ["CEREBRAS_API_KEY"], model), tts.pcm)

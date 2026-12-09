@@ -150,7 +150,7 @@ class WhisperStream:
             self._silent_ms += 100
         if self._silent_ms >= self.END_SILENCE_MS or len(self._utt) >= self.MAX_UTTERANCE_MS * 32:
             await self._cut()
-        elif time.monotonic() - self._last_partial >= self.PARTIAL_EVERY_S and self._voiced_ms >= 300:
+        elif self.PARTIAL_EVERY_S and time.monotonic() - self._last_partial >= self.PARTIAL_EVERY_S and self._voiced_ms >= 300:
             self._last_partial = time.monotonic()
             await self._jobs.put(("partial", bytes(self._utt), None))
 
@@ -170,14 +170,7 @@ class WhisperStream:
     # ----- requests to the GPU service, one at a time and in order -----
     async def _work(self):
         try:
-            t = time.monotonic()
-            wake = asyncio.create_task(self._http.get(self._url.replace("-transcribe", "-health")))
-            done, _ = await asyncio.wait({wake}, timeout=1.5)
-            if not done:  # the GPU was asleep: say so while it starts
-                await self._out.put({"type": "status", "message": "Waking the open-source speech model… (about 10 s)"})
-            (await wake).raise_for_status()
-            if time.monotonic() - t > 1.5:
-                await self._out.put({"type": "status", "message": ""})
+            await self._wake()
             while (job := await self._jobs.get()) is not None:
                 kind, pcm, when = job
                 if kind == "partial" and not self._jobs.empty():
@@ -202,6 +195,16 @@ class WhisperStream:
         finally:
             await self._out.put(None)
 
+    async def _wake(self):
+        t = time.monotonic()
+        wake = asyncio.create_task(self._http.get(self._url.replace("-transcribe", "-health")))
+        done, _ = await asyncio.wait({wake}, timeout=1.5)
+        if not done:  # the GPU was asleep: say so while it starts
+            await self._out.put({"type": "status", "message": "Waking the open-source speech model… (about 10 s)"})
+        (await wake).raise_for_status()
+        if time.monotonic() - t > 1.5:
+            await self._out.put({"type": "status", "message": ""})
+
     async def _transcribe(self, pcm: bytes) -> tuple[str, str | None, float]:
         # No earlier text is sent as a prompt: an English prompt made Whisper translate a following Hindi sentence
         # into English instead of writing it down. Each utterance is detected on its own.
@@ -213,6 +216,50 @@ class WhisperStream:
     async def events(self) -> AsyncIterator[dict]:
         while (ev := await self._out.get()) is not None:
             yield ev
+
+
+_local_model = None
+_local_lock: asyncio.Lock | None = None   # created inside the running loop
+
+
+def local_model():
+    """Whisper small (faster-whisper, int8) loaded once in this process."""
+    global _local_model
+    if _local_model is None:
+        from faster_whisper import WhisperModel
+
+        _local_model = WhisperModel(os.environ["WHISPER_LOCAL_MODEL"], device="cpu", compute_type="int8",
+                                    cpu_threads=int(os.getenv("WHISPER_THREADS", 6)))
+    return _local_model
+
+
+class LocalWhisperStream(WhisperStream):
+    """The same voice-activity logic as WhisperStream, with Whisper small running on this server's CPU, in-process.
+    About 2.5-3.5 s per phrase here, so there are no partials: each phrase appears once its pause is heard."""
+
+    PARTIAL_EVERY_S = 0
+
+    def __init__(self):
+        super().__init__("http://local", "")
+
+    async def _wake(self):
+        await asyncio.to_thread(local_model)
+
+    async def _transcribe(self, pcm: bytes) -> tuple[str, str | None, float]:
+        global _local_lock
+        if _local_lock is None:
+            _local_lock = asyncio.Lock()
+        audio = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768
+
+        def run():
+            t = time.perf_counter()
+            segments, info = local_model().transcribe(audio, beam_size=1, condition_on_previous_text=False,
+                                                      without_timestamps=True)
+            text = " ".join(seg.text.strip() for seg in segments).strip()
+            return text, info.language, time.perf_counter() - t
+
+        async with _local_lock:   # one phrase at a time: the CPU is shared
+            return await asyncio.to_thread(run)
 
 
 class GeminiLive:
@@ -290,6 +337,8 @@ def engine_name() -> str | None:
     """What transcribes on this server, for the page (no network calls)."""
     if os.getenv("STT_ENGINE") == "echo":
         return "echo (test)"
+    if os.getenv("WHISPER_LOCAL_MODEL"):
+        return "Whisper small (open source, on this server's CPU)"
     if os.getenv("WHISPER_URL") and os.getenv("WHISPER_TOKEN"):
         return "Whisper large-v3-turbo (open source, on our GPU)"
     if os.getenv("GEMINI_API_KEY"):
@@ -302,6 +351,8 @@ async def make_engine():
     Order: STT_ENGINE=echo (tests), open-source Whisper (WHISPER_URL + WHISPER_TOKEN), then Gemini Live."""
     if os.getenv("STT_ENGINE") == "echo":
         return Echo()
+    if os.getenv("WHISPER_LOCAL_MODEL"):
+        return LocalWhisperStream()
     if os.getenv("WHISPER_URL") and os.getenv("WHISPER_TOKEN"):
         return WhisperStream(os.environ["WHISPER_URL"], os.environ["WHISPER_TOKEN"])
     key = os.getenv("GEMINI_API_KEY")
