@@ -246,3 +246,28 @@ dialog textarea { resize: vertical; line-height: 1.55; }
   .list { grid-template-columns: 1fr; gap: 10px; }
   .card { padding: 16px 16px 10px; }
 }
+
+/* ---------- transcripts: a panel that slides in from the right ---------- */
+.history.drawer {
+  position: fixed; top: 0; right: 0; bottom: 0; width: min(440px, 100vw); z-index: 50; margin: 0;
+  padding: 22px 20px 16px; background: var(--bg); border-left: 1px solid var(--line);
+  box-shadow: -20px 0 60px rgba(22,24,29,.12); display: flex; flex-direction: column;
+  transform: translateX(105%); transition: transform .35s cubic-bezier(.2,.7,.2,1); visibility: hidden;
+}
+.history.drawer.open { transform: none; visibility: visible; }
+.drawer .history-head { flex-direction: column; align-items: stretch; gap: 12px; margin-bottom: 14px; }
+.drawer .history-head > div { display: flex; align-items: center; justify-content: space-between; }
+.drawer h2 { font-size: 30px; display: flex; align-items: baseline; gap: 10px; }
+.drawer .count { margin: 0; font-family: var(--sans); font-size: 13px; }
+.drawer .search { width: 100%; padding: 8px 14px; }
+.drawer .list { flex: 1; min-height: 0; overflow-y: auto; grid-template-columns: 1fr; gap: 10px; padding: 2px 4px 8px 2px; align-content: start; }
+.drawer .card { padding: 16px 18px 10px; gap: 8px; }
+.drawer .card:hover { transform: none; }
+.drawer .card .text { -webkit-line-clamp: 3; font-size: 14px; }
+.drawer .actions { opacity: 1; }
+.close { border: 0; background: transparent; font-size: 28px; line-height: 1; color: var(--muted); padding: 2px 8px; border-radius: 10px; }
+.close:hover { background: #f1ede7; color: var(--ink); }
+.scrim { position: fixed; inset: 0; z-index: 40; background: rgba(22,24,29,.25); }
+@media (min-width: 960px) and (min-height: 600px) {
+  main { grid-template-columns: 1fr; max-width: 900px; }
+}

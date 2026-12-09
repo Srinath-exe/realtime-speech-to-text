@@ -414,6 +414,16 @@ window.addEventListener('pagehide', () => { if (pendingDelete) fetch('api/transc
 let searchTimer;
 els.search.addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(loadHistory, 250); });
 
+// The transcripts panel
+function showHistory(open) {
+  $('#history').classList.toggle('open', open); $('#scrim').hidden = !open;
+  if (open) { loadHistory(); setTimeout(() => els.search.focus({ preventScroll: true }), 300); }
+}
+$('#open-history').addEventListener('click', (e) => { e.preventDefault(); showHistory(true); });
+$('#close-history').addEventListener('click', () => showHistory(false));
+$('#scrim').addEventListener('click', () => showHistory(false));
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !els.editor.open) showHistory(false); });
+
 setMode('conversation');
 loadConfig().then(loadUsage);
 loadHistory();

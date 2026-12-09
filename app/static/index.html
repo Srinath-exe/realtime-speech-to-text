@@ -25,7 +25,7 @@
   <nav class="nav">
     <a class="brand" href="./"><span class="dot"></span>Bolo</a>
     <div class="nav-links">
-      <a href="#history">Transcripts</a>
+      <a href="#history" id="open-history">Transcripts</a>
       <a href="docs" target="_blank" rel="noopener">API</a>
       <a href="https://github.com/Srinath-exe/realtime-speech-to-text" target="_blank" rel="noopener">GitHub</a>
     </div>
@@ -123,11 +123,11 @@
       </div>
     </section>
 
-    <section id="history" class="history">
+    <aside id="history" class="history drawer" aria-label="Transcripts">
       <div class="history-head">
         <div>
-          <h2>Transcripts</h2>
-          <p id="count" class="count"></p>
+          <h2>Transcripts <span id="count" class="count"></span></h2>
+          <button type="button" class="close" id="close-history" aria-label="Close">×</button>
         </div>
         <label class="search">
           <svg><use href="#i-search"/></svg>
@@ -136,7 +136,7 @@
       </div>
       <ul id="list" class="list"></ul>
       <p id="empty" class="empty" hidden></p>
-    </section>
+    </aside>
   </main>
 
 
@@ -152,6 +152,7 @@
     </form>
   </dialog>
 
+  <div id="scrim" class="scrim" hidden></div>
   <div id="toast" class="toast" role="status" hidden><span></span><button type="button">Undo</button></div>
 
   <script src="static/app.js"></script>
