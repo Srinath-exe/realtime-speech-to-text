@@ -196,3 +196,117 @@ def test_whisper_stream_cuts_utterances_and_sends_partials():
     assert finals == ["utterance of 2.8s ", "utterance of 1.8s "]
     assert any(e["type"] == "partial" and e["text"] for e in events)
     assert all(prompt is None for _, prompt in calls)   # no prompt: it made Whisper translate Hindi into English
+
+
+# ---------- conversation mode ----------
+def receive_any(ws):
+    """The next server message: a dict for JSON, or bytes for an audio frame."""
+    msg = ws.receive()
+    return msg["bytes"] if msg.get("bytes") is not None else __import__("json").loads(msg["text"])
+
+
+def test_conversation_hears_answers_and_speaks(client):
+    with client.websocket_connect("/ws/converse") as ws:
+        assert ws.receive_json()["type"] == "ready"
+        stream(ws, 1.0)
+        events, audio = [], 0
+        while True:
+            m = receive_any(ws)
+            if isinstance(m, bytes):
+                audio += len(m)
+                continue
+            events.append(m)
+            if m["type"] == "bot_done":
+                break
+        ws.send_text("stop")
+        while (m := receive_any(ws)) and not (isinstance(m, dict) and m["type"] == "done"):
+            pass
+    kinds = [e["type"] for e in events]
+    assert kinds[0] == "user" and events[0]["text"] == "shabd"
+    assert "".join(e["text"] for e in events if e["type"] == "bot") == "ठीक है, समझ गया। Anything else?"
+    assert audio > 0                                   # the reply was spoken (as PCM frames)
+    metrics = next(e for e in events if e["type"] == "metrics")
+    assert metrics["turn"] == 1 and metrics["total_ms"] is not None
+    assert events[-1] == {"type": "bot_done", "interrupted": False, "tokens": 3}
+    assert all(not k.startswith("_") for e in events for k in e)   # internal fields stay on the server
+
+
+def test_talking_over_the_bot_interrupts_it():
+    """Barge-in: speech while a reply is being spoken cancels it and tells the browser to stop playing."""
+    import asyncio
+
+    from app.converse import Conversation
+
+    class Ear:
+        def __init__(self):
+            self.q = asyncio.Queue()
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def send(self, pcm):
+            pass
+
+        async def end(self):
+            await self.q.put(None)
+
+        async def events(self):
+            while (ev := await self.q.get()) is not None:
+                yield ev
+
+    class SlowBrain:
+        model, tokens = "slow", 0
+
+        async def aclose(self):
+            pass
+
+        async def stream(self, messages):
+            for word in "one. two. three. four. five.".split():
+                await asyncio.sleep(0.05)
+                yield word + " "
+
+    async def run():
+        ear, events = Ear(), []
+        async with Conversation(ear, SlowBrain(), lambda text: b"\x00\x00" * 2205) as c:
+            reader = asyncio.create_task(_collect(c, events))
+            await ear.q.put({"type": "transcript", "text": "tell me a story", "final": True})
+            await asyncio.sleep(0.12)                                  # the bot has started answering
+            await ear.q.put({"type": "vad", "speaking": True})         # ...and the user talks over it
+            await asyncio.sleep(0.05)
+            await ear.end()
+            await asyncio.wait_for(reader, 2)
+        return events
+
+    async def _collect(c, events):
+        async for ev in c.events():
+            events.append(ev)
+
+    events = asyncio.run(run())
+    kinds = [e["type"] for e in events]
+    assert "interrupted" in kinds
+    done = next(e for e in events if e["type"] == "bot_done")
+    assert done["interrupted"] is True
+    said = "".join(e["text"] for e in events if e["type"] == "bot")
+    assert said and "five" not in said                                  # the reply was cut short
+
+
+def test_echo_and_sentence_helpers():
+    from app.converse import echo_of, next_sentence
+
+    assert echo_of("बटर चिकन बहुत अच्छा है", "जी, बटर चिकन बहुत अच्छा है।")
+    assert not echo_of("what about the weather", "Butter chicken is our best dish.")
+    assert next_sentence("Hello there. How", first=False) == len("Hello there. ")
+    assert next_sentence("नमस्ते। आप", first=False) == len("नमस्ते। ")
+    assert next_sentence("Sure, I can help", first=True) == 0              # too short to cut at the comma
+    assert next_sentence("Bangalore has many lovely places, like Lalbagh", first=True) == len("Bangalore has many lovely places, ")
+
+
+def test_conversation_is_saved_with_its_kind(client):
+    text = "You: बेंगलुरु में घूमने की जगह बताओ\nBolo: लालबाग बॉटनिकल गार्डन बहुत सुंदर है।"
+    t = client.post("/api/transcripts", json={"kind": "conversation", "text": text, "language": "hi-IN"}).json()
+    assert t["kind"] == "conversation" and t["title"] == "बेंगलुरु में घूमने की जगह बताओ"
+    assert client.post("/api/transcripts", json={"kind": "other", "text": "x"}).status_code == 422
+    assert client.get("/api/config").json()["conversation"] is True

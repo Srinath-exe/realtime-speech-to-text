@@ -15,7 +15,12 @@ An engine is an async context manager with send(pcm), end() and events(). events
   {"type": "transcript", "text": <text to append>, "final": bool, "language": str | None}
   {"type": "partial", "text": <the utterance so far, replaces the previous partial>}
   {"type": "status", "message": <shown to the user; "" clears it>}
-Engines with ends_after_end = True finish events() once everything sent before end() is transcribed.
+  {"type": "vad", "speaking": bool}            (WhisperStream) the speaker started / stopped talking
+  {"type": "metrics", "eou_ms", "stt_ms", "gpu_ms", "total_ms", "audio_ms"}   (WhisperStream) after each final:
+      end of turn (the pause that closed the utterance), the request to the GPU service, the model's own time on the
+      GPU, and total = from the last voiced frame to the text being ready.
+Keys starting with "_" are internal (the server strips them before sending). Engines with ends_after_end = True
+finish events() once everything sent before end() is transcribed.
 """
 import asyncio
 import logging
@@ -42,9 +47,10 @@ class Echo:
 
     ends_after_end = True
 
-    def __init__(self):
+    def __init__(self, finals: bool = False):
         self._q: asyncio.Queue = asyncio.Queue()
         self._bytes = 0
+        self._finals = finals   # one final utterance per second (for the conversation tests) instead of running text
 
     async def __aenter__(self):
         return self
@@ -56,7 +62,8 @@ class Echo:
         before = self._bytes // BYTES_PER_SECOND
         self._bytes += len(pcm)
         for _ in range(self._bytes // BYTES_PER_SECOND - before):
-            await self._q.put({"type": "transcript", "text": "shabd ", "final": False, "language": "hi-IN"})
+            await self._q.put({"type": "transcript", "text": "shabd ", "final": self._finals, "language": "hi-IN",
+                               "_t_end": time.monotonic()})
 
     async def end(self):
         await self._q.put({"type": "transcript", "text": "", "final": True, "language": "hi-IN"})
@@ -65,6 +72,10 @@ class Echo:
     async def events(self) -> AsyncIterator[dict]:
         while (ev := await self._q.get()) is not None:
             yield ev
+
+
+def ms(seconds: float) -> int:
+    return int(round(seconds * 1000))
 
 
 class WhisperStream:
@@ -92,6 +103,8 @@ class WhisperStream:
         self._voiced_ms = self._silent_ms = 0
         self._noise = 200.0                    # running estimate of the room's level (RMS)
         self._last_partial = 0.0
+        self._last_voice = 0.0                 # when the last voiced frame arrived (end of speech, for latency)
+        self._announced = False                # a "vad speaking" event was sent for this utterance
         self._worker: asyncio.Task | None = None
 
     async def __aenter__(self):
@@ -116,6 +129,8 @@ class WhisperStream:
         speech = rms > max(500.0, self._noise * 3)
         if not speech:
             self._noise = 0.95 * self._noise + 0.05 * rms
+        if speech:
+            self._last_voice = time.monotonic()
         if not self._in_speech:
             if speech:
                 self._in_speech, self._voiced_ms, self._silent_ms = True, 100, 0
@@ -128,18 +143,25 @@ class WhisperStream:
         if speech:
             self._voiced_ms += 100
             self._silent_ms = 0
+            if self._voiced_ms >= 300 and not self._announced:   # real speech, not a click: say so (barge-in)
+                self._announced = True
+                await self._out.put({"type": "vad", "speaking": True})
         else:
             self._silent_ms += 100
         if self._silent_ms >= self.END_SILENCE_MS or len(self._utt) >= self.MAX_UTTERANCE_MS * 32:
             await self._cut()
         elif time.monotonic() - self._last_partial >= self.PARTIAL_EVERY_S and self._voiced_ms >= 300:
             self._last_partial = time.monotonic()
-            await self._jobs.put(("partial", bytes(self._utt)))
+            await self._jobs.put(("partial", bytes(self._utt), None))
 
     async def _cut(self):
         if self._in_speech and self._voiced_ms >= self.MIN_SPEECH_MS:
-            await self._jobs.put(("final", bytes(self._utt)))
+            now = time.monotonic()
+            await self._jobs.put(("final", bytes(self._utt), {"t_end": self._last_voice, "t_cut": now}))
+        if self._announced:
+            await self._out.put({"type": "vad", "speaking": False})
         self._in_speech, self._utt, self._voiced_ms, self._silent_ms = False, bytearray(), 0, 0
+        self._announced = False
 
     async def end(self):
         await self._cut()
@@ -157,15 +179,21 @@ class WhisperStream:
             if time.monotonic() - t > 1.5:
                 await self._out.put({"type": "status", "message": ""})
             while (job := await self._jobs.get()) is not None:
-                kind, pcm = job
+                kind, pcm, when = job
                 if kind == "partial" and not self._jobs.empty():
                     continue  # a newer partial or the final is already waiting: skip this one
-                text, language = await self._transcribe(pcm)
+                t0 = time.monotonic()
+                text, language, gpu_s = await self._transcribe(pcm)
                 if kind == "partial":
                     await self._out.put({"type": "partial", "text": text})
                 elif text:
+                    done = time.monotonic()
+                    timing = {"eou_ms": ms(when["t_cut"] - when["t_end"]), "stt_ms": ms(done - t0), "gpu_ms": ms(gpu_s)}
                     await self._out.put({"type": "partial", "text": ""})
-                    await self._out.put({"type": "transcript", "text": text + " ", "final": True, "language": language})
+                    await self._out.put({"type": "transcript", "text": text + " ", "final": True, "language": language,
+                                         "_t_end": when["t_end"], "_timing": timing})
+                    await self._out.put({"type": "metrics", **timing, "total_ms": ms(done - when["t_end"]),
+                                         "audio_ms": len(pcm) // 32})
         except asyncio.CancelledError:
             raise
         except Exception as e:
@@ -174,13 +202,13 @@ class WhisperStream:
         finally:
             await self._out.put(None)
 
-    async def _transcribe(self, pcm: bytes) -> tuple[str, str | None]:
+    async def _transcribe(self, pcm: bytes) -> tuple[str, str | None, float]:
         # No earlier text is sent as a prompt: an English prompt made Whisper translate a following Hindi sentence
         # into English instead of writing it down. Each utterance is detected on its own.
         r = await self._http.post(self._url, content=pcm)
         r.raise_for_status()
         j = r.json()
-        return j["text"].strip(), j.get("language")
+        return j["text"].strip(), j.get("language"), float(j.get("seconds") or 0)
 
     async def events(self) -> AsyncIterator[dict]:
         while (ev := await self._out.get()) is not None:

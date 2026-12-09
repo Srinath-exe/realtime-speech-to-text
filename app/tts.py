@@ -43,19 +43,23 @@ def script_runs(text: str) -> list[tuple[str, str]]:
     return [(s, t.strip()) for s, t in runs if t.strip()]
 
 
+RATE = 22050   # both voices are "medium" Piper voices at 22.05 kHz
+
+
+def pcm(text: str) -> bytes:
+    """16-bit mono PCM at RATE for the text, each script run read by its own voice."""
+    out = bytearray()
+    for script, chunk in script_runs(text):
+        for part in _voice(VOICES[script]).synthesize(chunk):
+            out += part.audio_int16_bytes
+    return bytes(out)
+
+
 @lru_cache(maxsize=64)
 def synthesize(text: str) -> bytes:
     """One WAV for the whole text (cached: the same transcript played twice is read once)."""
     out = io.BytesIO()
     with wave.open(out, "wb") as w:
-        rate = None
-        for script, chunk in script_runs(text):
-            voice = _voice(VOICES[script])
-            for part in voice.synthesize(chunk):
-                if rate is None:
-                    rate = part.sample_rate
-                    w.setnchannels(1), w.setsampwidth(2), w.setframerate(rate)
-                w.writeframes(part.audio_int16_bytes)
-        if rate is None:  # nothing speakable
-            w.setnchannels(1), w.setsampwidth(2), w.setframerate(22050)
+        w.setnchannels(1), w.setsampwidth(2), w.setframerate(RATE)
+        w.writeframes(pcm(text))
     return out.getvalue()

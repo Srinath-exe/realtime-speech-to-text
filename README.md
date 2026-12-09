@@ -1,8 +1,14 @@
-# Bolo: real-time Hindi + English speech to text
+# Bolo: real-time Hindi + English speech to text, and a voice assistant that talks back
 
-Speak in Hindi, English or a mix of both (Hinglish), and the words appear on screen as you talk.
-Each recording is saved to PostgreSQL. A history dashboard lets you search, edit and delete transcripts,
-and **Listen** reads one aloud with an open-source voice running on the server.
+Speak in Hindi, English or a mix of both (Hinglish). Bolo has two modes:
+
+- **Transcribe:** the words appear as you talk.
+- **Conversation (full duplex):** Bolo hears you, answers out loud in the language you spoke, and stops talking the
+  moment you cut in.
+
+Every session is saved to PostgreSQL. The page is a live console: each event lands in a timeline, each turn's
+latency is broken down by stage, and the saved transcripts can be searched, edited, deleted and read aloud.
+Every model is open source.
 
 **Live demo:** https://ops.aeon-labs.site/stt/ (allow the microphone)
 
@@ -10,6 +16,15 @@ and **Listen** reads one aloud with an open-source voice running on the server.
 
 ## Features
 
+- **Conversation mode, full duplex:** your speech is transcribed by Whisper, answered by an open-weight LLM
+  (**gpt-oss-120b** or **Qwen 3.8 27B**, served by Cerebras and streamed token by token), and spoken by Piper one
+  sentence at a time, so the first sentence plays while the rest is still being written. The microphone stays open
+  while Bolo talks: as soon as you speak, the reply is cancelled on the server and its audio stops in the browser.
+  If speaker echo gets past the browser's echo cancellation, words that match Bolo's own reply are ignored, so it
+  never answers itself.
+- **A technical console:** a live timeline of every event (voice activity, partial text, your turn, the reply as
+  it's written, barge-ins, the GPU waking), and a latency table per turn: end of turn, STT (with the GPU's own
+  time), LLM first token, TTS first audio and the total.
 - **Real-time transcription with an open-source model we deploy ourselves:** the browser streams microphone audio
   over a WebSocket to our FastAPI service. The service detects when you speak and sends each phrase to **Whisper
   large-v3-turbo**, which we host on a GPU that sleeps when nobody is talking (`modal/whisper_service.py`). Grey live
@@ -29,11 +44,13 @@ and **Listen** reads one aloud with an open-source voice running on the server.
 ```
 Browser                                        Server (FastAPI)                              External
 ┌──────────────────────────────┐  WebSocket   ┌─────────────────────────────────┐  stream   ┌──────────────┐
-│ mic → AudioWorklet           │ ───PCM────▶  │ /ws/transcribe                  │ utterance │ Whisper      │
-│ 16 kHz 16-bit, 100 ms frames │ ◀──words───  │   voice activity → utterances   │ ────────▶ │ large-v3-    │
+│ mic → AudioWorklet           │ ───PCM────▶  │ /ws/transcribe, /ws/converse    │ utterance │ Whisper      │
+│ 16 kHz 16-bit, 100 ms frames │ ◀──events──  │   voice activity → utterances   │ ────────▶ │ large-v3-    │
 │                              │              │   credits · 1 session/visitor   │ ◀──text── │ turbo, L4 GPU│
-│                              │              │                                 │           └──────────────┘
-│ live text, history, editor   │  REST/JSON   │ /api/transcripts  CRUD          │ ──▶ PostgreSQL
+│ reply audio → AudioContext   │ ◀──PCM─────  │   conversation: reply + barge-in│           └──────────────┘
+│ (stopped on "interrupted")   │              │   Piper, sentence by sentence   │ ──▶ Cerebras: gpt-oss-120b
+│                              │              │                                 │     / Qwen (streamed)
+│ timeline, latency, history   │  REST/JSON   │ /api/transcripts  CRUD          │ ──▶ PostgreSQL
 │                              │ ──────────▶  │ /api/usage        credits       │     transcripts, usage
 │ ▶ Listen                     │ ◀──WAV─────  │ /api/…/speech     Piper TTS     │
 └──────────────────────────────┘              └─────────────────────────────────┘
@@ -42,11 +59,12 @@ Browser                                        Server (FastAPI)                 
 | File | What it does |
 | --- | --- |
 | `app/main.py` | FastAPI app: schema, CRUD, the transcription WebSocket, credits, read-aloud |
+| `app/converse.py` | Conversation mode: Whisper → LLM (streamed) → Piper per sentence, barge-in, echo guard, per-turn timings |
 | `app/stt.py` | Speech engines behind one interface (`send`, `end`, `events`): `WhisperStream` (voice activity detection, live partials), `GeminiLive`, and `Echo` for tests |
 | `modal/whisper_service.py` | The GPU service: Whisper large-v3-turbo (faster-whisper, float16) on one L4 that scales to zero, token-protected |
 | `app/tts.py` | Piper text to speech with per-script voices |
 | `app/static/capture-worklet.js` | Microphone → 16 kHz PCM frames (resampled if the browser runs at another rate) |
-| `app/static/app.js` | Streaming client, live text, history dashboard |
+| `app/static/app.js` | The console: streaming client, timeline, latency table, reply playback, history |
 
 ### Choosing the speech engine
 
@@ -67,12 +85,24 @@ change of language usually starts a new one.
 Gemini Live is the second engine behind the same `send` / `end` / `events` interface. It is used when no Whisper
 service is configured.
 
+### Measured latency (conversation)
+
+From the live console, with the GPU warm (you stop talking → first audio of Bolo's reply):
+
+| end of turn | STT (GPU) | LLM 1st token | TTS 1st audio | total |
+| --- | --- | --- | --- | --- |
+| 500 ms | 890 ms (319 ms) | 454 ms | 180 ms | **2.1 s** |
+
+- **End of turn** is the 0.5 s pause that tells the server you've finished.
+- **STT** is mostly the network round trip to the GPU, which is in the US.
+- **TTS** only times the first sentence; the rest is synthesised while it plays.
+
 ## Run locally
 
 ```bash
 modal secret create bolo-whisper WHISPER_TOKEN=<random>   # once
 modal deploy modal/whisper_service.py                     # prints the transcribe URL
-cp .env.example .env    # WHISPER_URL + WHISPER_TOKEN (or GEMINI_API_KEY from https://aistudio.google.com/apikey)
+cp .env.example .env    # WHISPER_URL + WHISPER_TOKEN, and CEREBRAS_API_KEY for conversation mode
 docker compose up --build
 # open http://localhost:8000
 ```
@@ -92,15 +122,16 @@ DATABASE_URL=postgresql://user:pass@localhost:5432/stt GEMINI_API_KEY=... .venv/
 
 | Method | Path | Body / query | Result |
 | --- | --- | --- | --- |
-| `WS` | `/ws/transcribe` | binary 16 kHz mono PCM frames, then the text `stop` | JSON events: `ready`, `transcript {text, final, language}`, `limit`, `error`, `done {seconds}` |
+| `WS` | `/ws/transcribe` | binary 16 kHz mono PCM frames, then the text `stop` | JSON events: `ready`, `partial`, `transcript {text, final, language}`, `vad`, `metrics`, `limit`, `error`, `done {seconds}` |
+| `WS` | `/ws/converse?llm=` | the same | the same, plus `user`, `bot` (pieces of the reply), binary PCM frames of its voice, `interrupted`, `bot_done`, `metrics {turn, eou_ms, stt_ms, llm_ms, tts_ms, total_ms}` |
 | `GET` | `/api/transcripts` | `q` (search title and text), `limit`, `offset` | newest first |
 | `GET` | `/api/transcripts/{id}` | | one transcript |
-| `POST` | `/api/transcripts` | `{text, title?, language?, duration_ms?}` | `201`, title defaults to the first 8 words |
+| `POST` | `/api/transcripts` | `{text, kind?, title?, language?, duration_ms?}` | `201`. `kind` is `transcript` or `conversation` (one `You:` / `Bolo:` line per turn); the title defaults to the first 8 words |
 | `PUT` | `/api/transcripts/{id}` | `{title?, text?}` | updated transcript |
 | `DELETE` | `/api/transcripts/{id}` | | `204` |
 | `GET` | `/api/transcripts/{id}/speech` | | `audio/wav`, read by Piper |
 | `GET` | `/api/usage` | | today's credits: used, remaining, saves, seconds until reset |
-| `GET` | `/api/config` | | which speech and voice engines are running |
+| `GET` | `/api/config` | | which engines and LLMs are running, the reply audio's sample rate |
 | `GET` | `/api/health` | | checks the database |
 
 Interactive docs: `/docs`.
@@ -143,4 +174,6 @@ These run with the `Echo` engine, and with a fake GPU service for Whisper's voic
 - the recording cut-off at the daily budget, and the refusal once it's spent;
 - one recording per visitor, the save count, separate visitors and the per-minute limit;
 - the read-aloud WAV (when the Piper voices are present);
-- how the Whisper engine cuts phrases and sends live partials.
+- how the Whisper engine cuts phrases and sends live partials;
+- a whole conversation over `/ws/converse` (your turn, the streamed reply, its audio, the timings);
+- barge-in: talking over a reply cancels it; and the echo guard and sentence splitting.

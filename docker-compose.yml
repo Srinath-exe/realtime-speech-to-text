@@ -21,8 +21,10 @@ services:
       RATE_SALT: ${RATE_SALT:-}          # keeps visitor hashes stable across restarts
       WHISPER_URL: ${WHISPER_URL:-}      # open-source Whisper on our GPU service (modal/whisper_service.py)
       WHISPER_TOKEN: ${WHISPER_TOKEN:-}
-      GEMINI_API_KEY: ${GEMINI_API_KEY:-}  # free key from https://aistudio.google.com/apikey
-      GEMINI_LIVE_MODEL: ${GEMINI_LIVE_MODEL:-}  # optional; default: newest Live model the key can use
+      CEREBRAS_API_KEY: ${CEREBRAS_API_KEY:-}  # conversation mode: open-weight LLMs on Cerebras (cloud.cerebras.ai)
+      LLM_MODEL: ${LLM_MODEL:-gpt-oss-120b}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}  # optional fallback transcriber when no Whisper service is set
+      GEMINI_LIVE_MODEL: ${GEMINI_LIVE_MODEL:-}
       DAILY_SECONDS: ${DAILY_SECONDS:-600}
       DAILY_SAVES: ${DAILY_SAVES:-30}
       WRITES_PER_MINUTE: ${WRITES_PER_MINUTE:-20}

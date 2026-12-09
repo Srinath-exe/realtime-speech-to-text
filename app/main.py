@@ -1,7 +1,10 @@
 """Speech to Text: FastAPI backend.
 
   /ws/transcribe          WebSocket: the browser streams microphone audio (16 kHz PCM), the server streams it to the
-                          speech engine (Gemini Live, app/stt.py) and sends the words back as they are recognised.
+                          speech engine (open-source Whisper on our GPU, app/stt.py) and sends the words back as they
+                          are recognised, with per-utterance timings.
+  /ws/converse            WebSocket: the same audio in, and a spoken conversation back (app/converse.py): what the user
+                          said, the LLM's reply as it's written, its voice as PCM frames, and latency per turn.
   /api/transcripts        REST CRUD over the transcripts table in PostgreSQL.
   /api/transcripts/{id}/speech   the transcript read aloud by Piper, an open-source TTS running here (app/tts.py).
 
@@ -15,6 +18,7 @@ import math
 import os
 import secrets
 import time
+from typing import Literal
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta, timezone
@@ -27,7 +31,7 @@ from starlette.requests import HTTPConnection
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from app import stt, tts
+from app import converse, stt, tts
 
 log = logging.getLogger("app")
 
@@ -44,6 +48,7 @@ CREATE TABLE IF NOT EXISTS transcripts (
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+ALTER TABLE transcripts ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'transcript';
 CREATE INDEX IF NOT EXISTS transcripts_created_idx ON transcripts (created_at DESC);
 CREATE TABLE IF NOT EXISTS usage (
     day     DATE    NOT NULL,
@@ -54,7 +59,7 @@ CREATE TABLE IF NOT EXISTS usage (
 );
 """
 
-COLUMNS = "id, title, text, language, duration_ms, created_at, updated_at"
+COLUMNS = "id, kind, title, text, language, duration_ms, created_at, updated_at"
 
 
 @asynccontextmanager
@@ -62,6 +67,8 @@ async def lifespan(app: FastAPI):
     app.state.db = await asyncpg.create_pool(DATABASE_URL, min_size=1, max_size=5)
     async with app.state.db.acquire() as con:
         await con.execute(SCHEMA)
+    if tts.available():   # load both Piper voices now, not on the first reply (about 1 s)
+        asyncio.get_running_loop().run_in_executor(None, tts.pcm, "नमस्ते hello")
     yield
     await app.state.db.close()
 
@@ -130,7 +137,11 @@ async def usage_of(who: str) -> dict:
 app = FastAPI(title="Speech to Text", lifespan=lifespan, root_path=os.getenv("ROOT_PATH", ""))
 
 
+Kind = Literal["transcript", "conversation"]   # a conversation's text is one "You: …" / "Bolo: …" line per turn
+
+
 class TranscriptIn(BaseModel):
+    kind: Kind = "transcript"
     text: str = Field(min_length=1, max_length=20000)
     title: str | None = Field(default=None, max_length=200)
     language: str = Field(default="hi-IN", max_length=20)
@@ -144,6 +155,7 @@ class TranscriptUpdate(BaseModel):
 
 class Transcript(BaseModel):
     id: int
+    kind: Kind
     title: str
     text: str
     language: str
@@ -153,6 +165,7 @@ class Transcript(BaseModel):
 
 
 def default_title(text: str) -> str:
+    text = text.split("\n")[0].removeprefix("You: ")   # a conversation: its first question
     words = text.split()
     return " ".join(words[:8]) + ("…" if len(words) > 8 else "")
 
@@ -193,7 +206,11 @@ async def get_usage(request: Request):
 async def get_config():
     """Which engines this server runs, so the page can say so (and grey out what's missing)."""
     engine = stt.engine_name()
-    return {"stt": engine, "tts": "Piper (open source, on this server)" if tts.available() else None}
+    llms = converse.llm_options()
+    return {"stt": engine, "tts": "Piper (open source, on this server)" if tts.available() else None,
+            "llms": llms, "conversation": bool(engine and llms and (tts.available() or os.getenv("STT_ENGINE") == "echo")),
+            "tts_rate": converse.RATE, "turn_end_ms": stt.WhisperStream.END_SILENCE_MS,
+            "daily_seconds": DAILY_SECONDS, "max_recording_seconds": MAX_RECORDING_SECONDS}
 
 
 @app.post("/api/transcripts", response_model=Transcript, status_code=201)
@@ -210,8 +227,9 @@ async def create_transcript(body: TranscriptIn, who: str = Depends(write_limit))
             raise HTTPException(429, f"Daily limit reached: {DAILY_SAVES} saves a day. It resets at midnight UTC.",
                                 headers={"Retry-After": str(seconds_to_reset())})
         row = await con.fetchrow(
-            f"INSERT INTO transcripts (title, text, language, duration_ms) VALUES ($1, $2, $3, $4) RETURNING {COLUMNS}",
-            (body.title or "").strip() or default_title(text), text, body.language, body.duration_ms,
+            f"""INSERT INTO transcripts (kind, title, text, language, duration_ms) VALUES ($1, $2, $3, $4, $5)
+                RETURNING {COLUMNS}""",
+            body.kind, (body.title or "").strip() or default_title(text), text, body.language, body.duration_ms,
         )
     return dict(row)
 
@@ -255,9 +273,22 @@ async def speak_transcript(tid: int, _: str = Depends(write_limit)):
 @app.websocket("/ws/transcribe")
 async def transcribe(ws: WebSocket):
     """Live transcription. Client -> server: binary frames of 16 kHz mono 16-bit PCM, then the text "stop".
-    Server -> client JSON: {"type": "ready"}, {"type": "transcript", "text", "final", "language"} as words arrive,
-    {"type": "limit"} when the visitor's minutes run out, {"type": "error", "message"}, and {"type": "done", "seconds"}.
+    Server -> client JSON: {"type": "ready"}, {"type": "partial"} (grey text) and {"type": "transcript", "text", "final",
+    "language"} as words arrive, {"type": "vad"}, {"type": "metrics"} per utterance, {"type": "limit"} when the visitor's
+    minutes run out, {"type": "error", "message"}, and {"type": "done", "seconds"}.
     Minutes are charged for the audio the server actually received."""
+    await run_session(ws, stt.make_engine)
+
+
+@app.websocket("/ws/converse")
+async def converse_ws(ws: WebSocket, llm: str | None = None):
+    """Spoken conversation. The same audio in as /ws/transcribe; out, besides those events: {"type": "user"},
+    {"type": "bot"} pieces of the reply, binary frames of its voice (16-bit mono PCM at tts_rate from /api/config),
+    {"type": "interrupted"} (stop playing), {"type": "bot_done"} and {"type": "metrics"} per turn."""
+    await run_session(ws, lambda: converse.make_conversation(llm))
+
+
+async def run_session(ws: WebSocket, make_engine):
     await ws.accept()
     who = client_id(ws)
 
@@ -273,12 +304,12 @@ async def transcribe(ws: WebSocket):
     if len(_sessions) >= MAX_SESSIONS:
         return await fail("The service is busy right now. Please try again in a minute.", 4503)
     try:
-        engine = await stt.make_engine()
+        engine = await make_engine()
     except Exception as e:
         log.exception("engine")
         return await fail(f"The speech service is unavailable: {e}")
     if engine is None:
-        return await fail("Speech to text is not configured on this server.")
+        return await fail("This mode is not configured on this server.")
 
     budget = min(remaining, MAX_RECORDING_SECONDS) * stt.BYTES_PER_SECOND
     received = 0
@@ -293,7 +324,10 @@ async def transcribe(ws: WebSocket):
                 nonlocal last_event
                 async for ev in engine.events():
                     last_event = asyncio.get_running_loop().time()
-                    await ws.send_json(ev)
+                    if ev["type"] == "audio":
+                        await ws.send_bytes(ev["pcm"])
+                    else:
+                        await ws.send_json({k: v for k, v in ev.items() if not k.startswith("_")})
 
             out = asyncio.create_task(forward())
             try:
@@ -333,7 +367,7 @@ async def transcribe(ws: WebSocket):
     except WebSocketDisconnect:
         pass
     except Exception as e:
-        log.exception("transcription session")
+        log.exception("session")
         try:
             await fail(f"The speech service failed: {e}")
         except Exception:
