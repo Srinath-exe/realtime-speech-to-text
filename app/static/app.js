@@ -10,6 +10,7 @@ const els = {
   mic: $('#mic'), langs: $('.langs'), status: $('#status'), timer: $('#timer'), warn: $('#warn'),
   live: $('#live'), final: $('#live .final'), interim: $('#live .interim'),
   list: $('#list'), empty: $('#empty'), count: $('#count'), search: $('#search'),
+  credits: $('#credits'), creditsText: $('#credits .credits-text'),
   editor: $('#editor'), editTitle: $('#edit-title'), editText: $('#edit-text'), toast: $('#toast'),
 };
 const LANG_NAMES = { 'hi-IN': 'Hinglish', 'en-IN': 'English', 'en-US': 'English', 'mr-IN': 'Marathi', 'kn-IN': 'Kannada', 'ta-IN': 'Tamil', 'te-IN': 'Telugu' };
@@ -22,6 +23,26 @@ els.langs.addEventListener('click', (e) => {
   lang = b.dataset.lang;
   els.langs.querySelectorAll('button').forEach((x) => x.setAttribute('aria-checked', String(x === b)));
 });
+
+// ---------- daily credits ----------
+let usage = null;
+async function loadUsage() {
+  try { usage = await api('usage'); } catch { return; }
+  drawCredits();
+}
+function drawCredits(spent = 0) {
+  if (!usage) return;
+  const left = Math.max(0, usage.remaining_seconds - spent), savesLeft = usage.limit_saves - usage.saves;
+  els.credits.hidden = false;
+  els.credits.style.setProperty('--left', (100 * left / usage.limit_seconds).toFixed(1) + '%');
+  els.credits.classList.toggle('low', left < 60 || savesLeft <= 3);
+  const out = !recording && (left <= 0 || savesLeft <= 0);
+  els.creditsText.textContent = out
+    ? `Daily limit reached · back in ${Math.ceil(usage.resets_in_seconds / 3600)} h`
+    : `${fmtDur(left * 1000)} of ${usage.limit_seconds / 60} min left today`;
+  els.mic.disabled = out;
+  if (out && !recording) setStatus('You have used today\'s free recording time');
+}
 
 // ---------- live transcription ----------
 const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -88,6 +109,7 @@ function stopMeter() {
 
 function start() {
   if (!Recognition) return warn('Live transcription needs Chrome, Edge or Safari.');
+  if (usage && (usage.remaining_seconds <= 0 || usage.saves >= usage.limit_saves)) return drawCredits();
   warn('');
   finalText = ''; render();
   rec = makeRecognizer();
@@ -97,7 +119,12 @@ function start() {
   els.langs.querySelectorAll('button').forEach((b) => (b.disabled = true));
   setStatus('Listening · tap to stop and save');
   els.timer.hidden = false; els.timer.textContent = '0:00';
-  tick = setInterval(() => (els.timer.textContent = fmtDur(Date.now() - startedAt)), 250);
+  tick = setInterval(() => {
+    const ms = Date.now() - startedAt;
+    els.timer.textContent = fmtDur(ms);
+    drawCredits(ms / 1000);
+    if (usage && ms / 1000 >= usage.remaining_seconds) { stop(); setTimeout(() => warn('Recording stopped: that was the last of today\'s free minutes.'), 0); }
+  }, 250);
   startMeter();
 }
 
@@ -122,7 +149,8 @@ async function stop(save = true) {
     await api('transcripts', { method: 'POST', body: JSON.stringify({ text: finalText, language: lang, duration_ms: Date.now() - startedAt }) });
     setStatus('Saved · tap to record again');
     loadHistory();
-  } catch (err) { warn('Could not save: ' + err.message); setStatus('Not saved'); }
+  } catch (err) { warn('Not saved: ' + err.message + ' Your text is still above, so you can copy it.'); setStatus('Not saved'); }
+  loadUsage();
 }
 
 els.mic.addEventListener('click', () => (recording ? stop() : start()));
@@ -240,3 +268,4 @@ els.search.addEventListener('input', () => { clearTimeout(searchTimer); searchTi
 
 if (!Recognition) warn('Live transcription needs Chrome, Edge or Safari. You can still browse and edit saved transcripts.');
 loadHistory();
+loadUsage();
