@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Speech to Text</title>
+  <link rel="stylesheet" href="static/style.css">
+</head>
+<body>
+  <header>
+    <h1>Speech to Text</h1>
+    <p class="sub">Speak in Hindi, English or both. Words appear as you talk, and every recording is saved below.</p>
+  </header>
+
+  <main>
+    <section class="card recorder">
+      <div class="controls">
+        <button id="mic" class="mic" aria-pressed="false" title="Start recording">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-2.08A7 7 0 0 0 19 12h-2Z"/></svg>
+        </button>
+        <div class="meta">
+          <label>Language
+            <select id="lang">
+              <option value="hi-IN">Hindi + English (Hinglish)</option>
+              <option value="en-IN">English (India)</option>
+              <option value="en-US">English (US)</option>
+              <option value="mr-IN">Marathi</option>
+              <option value="kn-IN">Kannada</option>
+              <option value="ta-IN">Tamil</option>
+              <option value="te-IN">Telugu</option>
+            </select>
+          </label>
+          <span id="status" class="status">Press the mic and start speaking</span>
+          <span id="timer" class="timer">0:00</span>
+        </div>
+      </div>
+      <div id="live" class="live" aria-live="polite"><span class="final"></span><span class="interim"></span></div>
+      <p id="warn" class="warn" hidden></p>
+    </section>
+
+    <section class="card history">
+      <div class="history-head">
+        <h2>History</h2>
+        <input id="search" type="search" placeholder="Search transcripts">
+      </div>
+      <ul id="list" class="list"></ul>
+      <p id="empty" class="empty" hidden>No transcripts yet. Record one above.</p>
+    </section>
+  </main>
+
+  <dialog id="editor">
+    <form method="dialog" id="edit-form">
+      <h3>Edit transcript</h3>
+      <label>Title <input id="edit-title" maxlength="200" required></label>
+      <label>Text <textarea id="edit-text" rows="8" required></textarea></label>
+      <div class="dialog-actions">
+        <button value="cancel" formnovalidate class="ghost">Cancel</button>
+        <button value="save" class="primary">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="static/app.js"></script>
+</body>
+</html>
